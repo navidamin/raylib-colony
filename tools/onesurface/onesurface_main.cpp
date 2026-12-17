@@ -576,12 +576,16 @@ int main(int argc, char** argv)
 {
     Options o;
     if (!Parse(argc, argv, &o)) { Usage(); return 2; }
-    setenv("COLONY_DISTRICT", "relief", 1);       // ReliefWindowM answers only then
+    // ReliefWindowM answers only in the relief style.
+#if defined(_WIN32)
+    _putenv_s("COLONY_DISTRICT", "relief");
+#else
+    setenv("COLONY_DISTRICT", "relief", 1);
+#endif
     SetTraceLogLevel(LOG_WARNING);
     SetConfigFlags(FLAG_WINDOW_HIDDEN);
     InitWindow(64, 64, "one_surface");
-    std::string mk = "mkdir -p '" + o.out + "'";
-    if (std::system(mk.c_str()) != 0) return 1;
+    if (MakeDirectory(o.out.c_str()) != 0) { std::printf("cannot make %s\n", o.out.c_str()); return 1; }
 
     Region r;
     double t0 = GetTime();
