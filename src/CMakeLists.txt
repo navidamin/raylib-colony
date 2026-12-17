@@ -485,6 +485,38 @@ if(NOT "${PLATFORM}" STREQUAL "Web")
 endif()
 
 # ---------------------------------------------------------------------------
+# one_surface: the ladder overhaul's phase 1 prototype -- the Moon as one
+# surface (measured relief + synthetic detail below it, one sun), rendered
+# as a continuous dive and beside today's. tools/onesurface/README.md.
+# ---------------------------------------------------------------------------
+if(NOT "${PLATFORM}" STREQUAL "Web")
+    add_executable(one_surface)
+    target_sources(one_surface PRIVATE
+        "${CMAKE_SOURCE_DIR}/tools/onesurface/onesurface_main.cpp"
+        TerrainGen/terrain_synthesis.cpp
+        TerrainGen/relief.cpp
+        TerrainGen/lola_dem.cpp
+        TerrainGen/lunar_dem_shared.cpp
+        TerrainGen/terrain_gpu.cpp
+        TerrainGen/lunar_globe.cpp
+        TerrainGen/lunar_regions.cpp
+    )
+    set_target_properties(one_surface PROPERTIES
+        CXX_STANDARD 17
+        CXX_STANDARD_REQUIRED ON
+        CXX_EXTENSIONS OFF
+    )
+    target_include_directories(one_surface PRIVATE
+        "${CMAKE_CURRENT_SOURCE_DIR}"
+        "${CMAKE_CURRENT_SOURCE_DIR}/TerrainGen"
+    )
+    target_link_libraries(one_surface raylib)
+    if(NOT WIN32)
+        target_link_libraries(one_surface m)
+    endif()
+endif()
+
+# ---------------------------------------------------------------------------
 # survey_cursor_test: headless geometry self-test for the survey cursor
 #
 # No GL, no DEM, no window -- just the screen <-> km <-> lat/lon mapping,

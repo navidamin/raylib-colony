@@ -68,7 +68,7 @@ phase numbers (not the project's):
 | Phase | What | State |
 |---|---|---|
 | 0 | Quick fixes (below) | ✅ done 2026-12-17 |
-| 1 | One surface for the whole Moon: tiles where every pixel depends only on place and scale; one height model (LOLA + Kaguya + synthetic below 237 m), one albedo, one sun | prototype first |
+| 1 | One surface for the whole Moon: tiles where every pixel depends only on place and scale; one height model (LOLA + Kaguya + synthetic below 237 m), one albedo, one sun | prototype done (`tools/onesurface/`): a dive with no cut |
 | 2 | Motion: every change a camera flight over that surface, detail streamed coarse to fine, no stalls; eased zoom, pinch, momentum | after 1 |
 | 3 | One UI system: shared tokens with the unit screens, motion, labels by zoom, a name for every place | alongside 1-2 |
 | 4 | Site selection as a map: layers on the ground, the verdict on the ground, compare sites, a founding moment | after 2 |
@@ -93,6 +93,20 @@ phase numbers (not the project's):
 - Esc no longer quits the desktop game.
 - Supersampled is the default district style; real relief is
   `?district=relief`.
+
+### Phase 1 Prototype: One Surface ✅ COMPLETE (the prototype)
+
+- `tools/onesurface/` draws the Moon as one function of place and scale:
+  measured relief (LOLA + Kaguya), synthetic detail below it that fades in
+  with the zoom, the mosaic's albedo, one sun. A dive from 600 km to 3 km
+  renders with no cut: the worst change between two frames is 2.5/255
+  against today's 29.9 at the 25 km cut, and the district and the site
+  agree over the same ground at 0.98 (landforms) against 0.71.
+- Found: the relief tiles' JPEG blocks show at the site's enlargement
+  (deblock or store losslessly); the synthetic layer is a stand-in for the
+  game's own regolith, which phase 1 proper ports.
+- Next: phase 1 proper -- tiles in the game, the regolith ported, then
+  phase 2's flights over them.
 
 ## Recent Completions (2026-09-24)
 
