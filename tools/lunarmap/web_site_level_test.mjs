@@ -50,20 +50,22 @@ import { fileURLToPath } from 'node:url';
 const RELIEF_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../data/relief');
 
 const [dir, target = 'lunar_map', mode = '', style = ''] = process.argv.slice(2);
-// 'super': the game with ?district=super, the district drawn by the
-// synthesizer supersampled 2x instead of from real relief (relief.h).
-const superDistrict = style === 'super';
+// The district's style (relief.h). Supersampled is the default: the
+// synthesizer built 2x and averaged down. 'relief' asks for
+// ?district=relief, the district drawn from the moon's measured relief.
+const reliefDistrict = style === 'relief';
+const superDistrict = !reliefDistrict;
 const game = target === 'colony_game';
 if (!dir || !['lunar_map', 'colony_game'].includes(target)
     || !fs.existsSync(path.join(dir, target + '.html'))) {
   console.error('usage: web_site_level_test.mjs <dir containing lunar_map.html '
-                + 'and/or colony_game.html> [lunar_map|colony_game] [gpu|cpu] [super]');
+                + 'and/or colony_game.html> [lunar_map|colony_game] [gpu|cpu] [relief]');
   process.exit(2);
 }
-const query = [mode === 'gpu' ? 'terrain=gpu' : '', superDistrict ? 'district=super' : '']
+const query = [mode === 'gpu' ? 'terrain=gpu' : '', reliefDistrict ? 'district=relief' : '']
   .filter(Boolean).join('&');
 const page = target + '.html' + (query ? '?' + query : '');
-const label = target + (mode === 'gpu' ? ' (GPU path)' : '') + (superDistrict ? ' (district supersampled)' : '');
+const label = target + (mode === 'gpu' ? ' (GPU path)' : '') + (reliefDistrict ? ' (district real relief)' : '');
 
 // Playwright from wherever it is: a local install, or the global one.
 let chromium;
@@ -151,10 +153,9 @@ try {
   })();
   if (!district && !log.some(l => refused.test(l)))
     throw new Error('the district level never built its ground (no level over 100 km)');
-  // The game draws the district from the moon's real relief: built first
-  // without it while the tiles arrive, then again with it. Asked for the
-  // supersampled style instead, on the GPU it builds the district at twice
-  // the size and averages it down.
+  // Supersampled (the default), the GPU builds the district at twice the
+  // size and averages it down. Asked for real relief, the district is built
+  // first without it while the tiles arrive, then again with it.
   if (game && superDistrict) {
     if (mode === 'gpu') {
       const sup = /TERRAIN: ([\d.]+) km window at (\d+) px, GPU, regolith on, (\d+) ms, supersampled from (\d+) px/;

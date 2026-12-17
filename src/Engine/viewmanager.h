@@ -35,6 +35,8 @@ public:
     Camera2D& GetCamera() { return camera; }
     View GetCurrentView() const { return currentView; }
     void SetCurrentView(View view) { currentView = view; }
+    // The window changed size: the camera's centre follows.
+    void SetScreenSize(int w, int h);
 
 private:
     int screenWidth;

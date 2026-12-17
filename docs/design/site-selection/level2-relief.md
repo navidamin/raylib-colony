@@ -124,11 +124,13 @@ one half. The builder takes every DTM's extent from the file itself.
 
 ## 6. The second style: supersampled (a playtest)
 
-Relief is the default. `?district=super` in a browser
-(`COLONY_DISTRICT=super` on the desktop) draws the district as it was
-before — the synthesizer — but built on the GPU at twice the screen's width
-and averaged 2x2 down (`TerrainGpuHalve`): option 2 of the study, kept so
-the two can be played side by side. `/` links it.
+**Since 2026-12-17 this is the default**, and relief is the playtest:
+`?district=relief` in a browser (`COLONY_DISTRICT=relief` on the desktop).
+The supersampled style draws the district as it was before — the
+synthesizer — but built on the GPU at twice the screen's width and averaged
+2x2 down (`TerrainGpuHalve`): option 2 of the study. `/` links both. The
+playtests preferred it for the reason below, until one model draws every
+level (the one-surface work).
 
 **Why keep it: continuity into level 3.** Level 3 is still synthesized
 from the photograph. So is the supersampled district, under the same

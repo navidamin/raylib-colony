@@ -54,6 +54,10 @@ public:
     // spanKm on this screen: widened so a landscape screen's width is
     // covered too.
     float WindowTextureSpanKm(double spanKm) const;
+    void SetScreenSize(int w, int h) { screenWidth = w; screenHeight = h; }
+    void DrawHudHeader(const char* title, const char* sub);
+    void DrawHudKeys(const char* keys);
+    void DrawHudText(const char* text, int x, int y, int size, Color c, bool bold);
     void DrawColonyView(Camera2D camera, Colony* colony, Planet* planet, std::vector<Colony *> &colonies,
                         InputManager& inputManager, TimeManager& timeManager, Road* selectedRoad = nullptr,
                         bool buildRoadMode = false, Sect* roadBuildStartSect = nullptr);

@@ -325,13 +325,22 @@ RenderManager::RenderManager(int screenWidth, int screenHeight)
 
 void RenderManager::LoadFonts()
 {
-    uiFont = LoadFontEx("src/assets/fonts/Exo2-Regular.ttf", 48, nullptr, 0);
-    uiHeaderFont = LoadFontEx("src/assets/fonts/Exo2-Bold.ttf", 48, nullptr, 0);
+    // ASCII, plus the few the names and readouts use: the degree sign, the
+    // middle dot and the en/em dashes ("South Pole–Aitken").
+    std::vector<int> cps;
+    for (int c = 32; c < 127; c++) cps.push_back(c);
+    for (int c : { 0xB0, 0xB7, 0x2013, 0x2014 }) cps.push_back(c);
+    uiFont = LoadFontEx("src/assets/fonts/Exo2-Regular.ttf", 48, cps.data(), (int)cps.size());
+    uiHeaderFont = LoadFontEx("src/assets/fonts/Exo2-Bold.ttf", 48, cps.data(), (int)cps.size());
 
     if (uiFont.glyphCount > 0 && uiHeaderFont.glyphCount > 0)
     {
-        SetTextureFilter(uiFont.texture, TEXTURE_FILTER_BILINEAR);
-        SetTextureFilter(uiHeaderFont.texture, TEXTURE_FILTER_BILINEAR);
+        // Mipmapped: the ladder draws this 48 px atlas at 12-25 px, where
+        // bilinear alone drops strokes and shimmers.
+        GenTextureMipmaps(&uiFont.texture);
+        GenTextureMipmaps(&uiHeaderFont.texture);
+        SetTextureFilter(uiFont.texture, TEXTURE_FILTER_TRILINEAR);
+        SetTextureFilter(uiHeaderFont.texture, TEXTURE_FILTER_TRILINEAR);
         fontsLoaded = true;
     }
     else
@@ -455,6 +464,37 @@ void RenderManager::DrawMenuView() {
     DrawText("COLONY", GetScreenWidth()/2 - MeasureText("COLONY", 60)/2, GetScreenHeight()/3, 60, BLACK);
     DrawText("Press ENTER or tap to start", GetScreenWidth()/2 - MeasureText("Press ENTER or tap to start", 20)/2, GetScreenHeight()/2, 20, GRAY);
     DrawBuildStamp(GetScreenWidth()/2, GetScreenHeight()/2 + 34, 14, Color{ 140, 136, 120, 255 });
+}
+
+// The Colony and Sect views' header and key line, on plates, in the game's
+// face -- the ladder's look (rendermanager_survey.cpp), so the descent and
+// the colony read as one game.
+void RenderManager::DrawHudHeader(const char* title, const char* sub)
+{
+    const Font& hf = fontsLoaded ? uiHeaderFont : GetFontDefault();
+    const Font& bf = fontsLoaded ? uiFont : GetFontDefault();
+    float tw = std::max(MeasureTextEx(hf, title, 19.0f, 0.6f).x,
+                        MeasureTextEx(bf, sub, 14.0f, 0.4f).x);
+    DrawRectangleRounded(Rectangle{ 6.0f, 6.0f, tw + 18.0f, 52.0f }, 0.35f, 6,
+                         Color{ 8, 9, 14, 190 });
+    DrawTextEx(hf, title, Vector2{ 14.0f, 10.0f }, 19.0f, 0.6f, Color{ 232, 236, 245, 255 });
+    DrawTextEx(bf, sub, Vector2{ 14.0f, 34.0f }, 14.0f, 0.4f, Color{ 180, 190, 210, 255 });
+}
+
+void RenderManager::DrawHudText(const char* text, int x, int y, int size, Color c, bool bold)
+{
+    const Font& f = !fontsLoaded ? GetFontDefault() : (bold ? uiHeaderFont : uiFont);
+    DrawTextEx(f, text, Vector2{ (float)x, (float)y }, (float)size, size * 0.03f, c);
+}
+
+void RenderManager::DrawHudKeys(const char* keys)
+{
+    const Font& bf = fontsLoaded ? uiFont : GetFontDefault();
+    Vector2 m = MeasureTextEx(bf, keys, 14.0f, 0.4f);
+    float y = (float)GetScreenHeight() - 32.0f;
+    DrawRectangleRounded(Rectangle{ 6.0f, y - 4.0f, m.x + 18.0f, 26.0f }, 0.35f, 6,
+                         Color{ 8, 9, 14, 190 });
+    DrawTextEx(bf, keys, Vector2{ 14.0f, y + 1.0f }, 14.0f, 0.4f, Color{ 190, 200, 220, 255 });
 }
 
 void RenderManager::DrawColonyView(Camera2D camera, Colony* colony, Planet* planet,
@@ -623,12 +663,20 @@ void RenderManager::DrawColonyView(Camera2D camera, Colony* colony, Planet* plan
 
     // Draw UI elements including time
     timeManager.Draw(screenWidth, screenHeight);
-    DrawText("Colony View", 10, 10, 20, BLACK);
-    DrawText("Press S for Sect View", 10, 40, 20, GRAY);
-    DrawText("Press ESC for Orbit", 10, 70, 20, GRAY);
-
-    DrawText(TextFormat("Zoom: %.2f", camera.zoom), 10, screenHeight - 20, 20, GRAY);
-    DrawText("Press Ctrl+I to see map info", 10, GetScreenHeight() - 40, 20, DARKGRAY);
+    // The header names the colony by its place, and the keys sit on a plate
+    // at the foot. They had been black and grey 20 px text straight on the
+    // ground: unreadable on the dark regolith.
+    {
+        std::string where = "COLONY";
+        if (colony && colony->HasCentre())
+        {
+            RegionIdentity id = IdentifyRegion(GetLunarDem(), colony->GetCentre().latDeg,
+                                               colony->GetCentre().lonDeg);
+            where = id.name;
+        }
+        DrawHudHeader("COLONY VIEW", where.c_str());
+        DrawHudKeys("S  sect view      Esc  back to orbit      Ctrl+I  map info      wheel  zoom");
+    }
 
     // Draw colony reserve dashboard (left side)
     if (colony)
@@ -641,8 +689,8 @@ void RenderManager::DrawColonyView(Camera2D camera, Colony* colony, Planet* plan
         int dashY = 110;
         int dashW = 240;
 
-        DrawRectangle(dashX, dashY, dashW, 20, Color{30, 30, 40, 220});
-        DrawText("COLONY RESERVES", dashX + 5, dashY + 3, 14, WHITE);
+        DrawRectangle(dashX, dashY, dashW, 22, Color{8, 9, 14, 210});
+        DrawHudText("COLONY RESERVES", dashX + 6, dashY + 4, 14, WHITE, true);
         dashY += 22;
 
         for (const auto& res : resources)
@@ -662,12 +710,13 @@ void RenderManager::DrawColonyView(Camera2D camera, Colony* colony, Planet* plan
             else if (fill > 0.7f) barColor = YELLOW;
             else barColor = Color{80, 180, 220, 255};
 
-            DrawText(res.name, dashX + 5, dashY + 1, 11, LIGHTGRAY);
+            DrawRectangle(dashX, dashY - 1, dashW, 16, Color{8, 9, 14, 170});
+            DrawHudText(res.name, dashX + 6, dashY, 12, Color{200, 206, 218, 255}, false);
             float barX = (float)(dashX + 80);
             float barW = (float)(dashW - 80 - 5);
             DrawRectangle((int)barX, dashY, (int)barW, 14, Color{40, 40, 60, 200});
             DrawRectangle((int)barX, dashY, (int)(barW * fill), 14, barColor);
-            DrawText(TextFormat("%.0f/%.0f", stored, cap), (int)barX + 3, dashY + 1, 11, WHITE);
+            DrawHudText(TextFormat("%.0f / %.0f", stored, cap), (int)barX + 4, dashY, 12, WHITE, false);
 
             dashY += 16;
         }
@@ -1055,9 +1104,8 @@ void RenderManager::DrawSectView(Sect* sect, TimeManager& timeManager) {
 
     // Draw UI elements including time
     timeManager.Draw(screenWidth, screenHeight);
-    DrawText("Sect View", 10, 10, 20, RAYWHITE);
-    DrawText("Press U for Unit View", 10, 40, 20, LIGHTGRAY);
-    DrawText("Press C for Colony View", 10, 70, 20, LIGHTGRAY);
+    DrawHudHeader("SECT VIEW", "5 km around the base");
+    DrawHudKeys("U  unit view      C  colony view");
 
     // Draw sect resource dashboard (left side)
     if (sect)
@@ -1070,8 +1118,8 @@ void RenderManager::DrawSectView(Sect* sect, TimeManager& timeManager) {
         int dashY = 110;
         int dashW = 220;
 
-        DrawRectangle(dashX, dashY, dashW, 20, Color{30, 30, 40, 220});
-        DrawText("RESOURCES", dashX + 5, dashY + 3, 14, WHITE);
+        DrawRectangle(dashX, dashY, dashW, 22, Color{8, 9, 14, 210});
+        DrawHudText("RESOURCES", dashX + 6, dashY + 4, 14, WHITE, true);
         dashY += 22;
 
         for (const auto& res : resources)
@@ -1091,12 +1139,13 @@ void RenderManager::DrawSectView(Sect* sect, TimeManager& timeManager) {
             else if (fill > 0.7f) barColor = YELLOW;
             else barColor = Color{80, 180, 220, 255};
 
-            DrawText(res.name, dashX + 5, dashY + 1, 11, LIGHTGRAY);
+            DrawRectangle(dashX, dashY - 1, dashW, 16, Color{8, 9, 14, 170});
+            DrawHudText(res.name, dashX + 6, dashY, 12, Color{200, 206, 218, 255}, false);
             float barX = (float)(dashX + 70);
             float barW = (float)(dashW - 70 - 5);
             DrawRectangle((int)barX, dashY, (int)barW, 14, Color{40, 40, 60, 200});
             DrawRectangle((int)barX, dashY, (int)(barW * fill), 14, barColor);
-            DrawText(TextFormat("%.0f", stored), (int)barX + 3, dashY + 1, 11, WHITE);
+            DrawHudText(TextFormat("%.0f", stored), (int)barX + 4, dashY, 12, WHITE, false);
 
             dashY += 16;
         }

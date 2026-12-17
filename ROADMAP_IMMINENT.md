@@ -1,6 +1,6 @@
 # ROADMAP_IMMINENT.md
 
-**Last Updated:** 2026-09-24
+**Last Updated:** 2026-12-17
 **Current Sprint:** Terrain Synthesis & the Site-Selection Descent
 **Timeline:** Phase 0 graphics track — the planet surface and how a colony is sited on it
 
@@ -55,6 +55,45 @@ PHASE 3: Advanced Production ░░░░░░░░░░░░░░░░░
 
 ---
 
+## The Ladder Overhaul (plan of 2026-12-17)
+
+A review of the whole ladder found five structural problems: every level
+is a separate picture (so level 3 is not level 2 with more detail); zooming
+stretches the old picture then cuts, and builds stall on landing frames;
+the UI was the prototype's (bitmap font, no shared style, unreadable text
+over the ground); the browser frame was a fixed 1280x720; and site
+selection is numbers in cards rather than a map. The plan, in its own
+phase numbers (not the project's):
+
+| Phase | What | State |
+|---|---|---|
+| 0 | Quick fixes (below) | ✅ done 2026-12-17 |
+| 1 | One surface for the whole Moon: tiles where every pixel depends only on place and scale; one height model (LOLA + Kaguya + synthetic below 237 m), one albedo, one sun | prototype first |
+| 2 | Motion: every change a camera flight over that surface, detail streamed coarse to fine, no stalls; eased zoom, pinch, momentum | after 1 |
+| 3 | One UI system: shared tokens with the unit screens, motion, labels by zoom, a name for every place | alongside 1-2 |
+| 4 | Site selection as a map: layers on the ground, the verdict on the ground, compare sites, a founding moment | after 2 |
+| 5 | Colony and Sect views on the same surface; the domeforge Sect view merged | last |
+
+### Phase 0: Quick Fixes ✅ COMPLETE
+
+- The game fills the browser window at the viewport's shape (no black
+  bars, sharper on big screens); the desktop window is resizable. Found on
+  the way: the terrain passes put the viewport back at 1280x720 after every
+  build.
+- The ladder, Colony and Sect headers and dashboards are in Exo 2 (the
+  bitmap font is gone from the ladder), mipmapped, with plates under any
+  text on the ground; values right-aligned, long names and rock lines fit
+  their card; debug readouts gone.
+- Ground outside a named feature is named from the nearest one ("60 km E
+  of Sinus Medii") instead of "Unnamed highland" (57% of the Moon).
+- The "Click to found" callout and the hover chip stay on screen and off
+  the cards; clicks on a card no longer reach the ground beneath it;
+  feature outlines at levels 2-3 are the true circles (off by up to 240 km
+  before) and their labels keep clear of the cursor.
+- Esc no longer quits the desktop game.
+- Supersampled is the default district style; real relief is
+  `?district=relief`.
+
 ## Recent Completions (2026-09-24)
 
 ### The District Is the Moon's Real Relief ✅ COMPLETE
@@ -72,8 +111,8 @@ PHASE 3: Advanced Production ░░░░░░░░░░░░░░░░░
   relief" at the district. Design: `docs/design/site-selection/level2-relief.md`.
 - **Later, if wanted:** a moving sun — the relief is real, so any sun
   lights it correctly; it belongs with a day/night clock.
-- **Second style, as a playtest:** `/ladder/?district=super` draws the
-  district with the synthesizer supersampled 2x instead. It continues into
+- **Second style:** the synthesizer supersampled 2x (the default since
+  2026-12-17; relief is now `/ladder/?district=relief`). It continues into
   level 3 (still synthesized from the photograph); the relief does not —
   over highland its landforms match level 3 at 0.73 against 0.95. Open:
   pick one, or build level 3 on the relief too.

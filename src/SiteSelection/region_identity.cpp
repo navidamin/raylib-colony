@@ -3,6 +3,7 @@
 #include "lola_dem.h"
 #include "lunar_regions.h"
 
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -42,6 +43,42 @@ const SiteArchetypeDescriptor ARCHETYPES[] =
       "both Fe and Al at moderate grade, no imports",
       "master of none" },
 };
+
+// Ground no feature covers is named by where it lies from the nearest one:
+// "140 km E of Sinus Medii". Rim to point, along the great circle from the
+// feature's centre, rounded to 10 km; within 15 km of a rim it is "the edge
+// of" it. It was "Unnamed highland" over 57% of the moon, which told the
+// player nothing they could find again.
+void NameFromNearestFeature(double lat, double lon, char* out, size_t size)
+{
+    const std::vector<LunarRegion>& all = GetLunarRegions();
+    const LunarRegion* best = nullptr;
+    double bestRim = 1e18;
+    for (const LunarRegion& f : all)
+    {
+        double rim = LunarRegionDistanceKm(f, lat, lon) - f.radiusKm;
+        if (rim < bestRim) { bestRim = rim; best = &f; }
+    }
+    if (!best)
+    {
+        std::snprintf(out, size, "%s", "Open ground");
+        return;
+    }
+    if (bestRim < 15.0)
+    {
+        std::snprintf(out, size, "Edge of %s", best->name.c_str());
+        return;
+    }
+    const double D2R = 3.14159265358979323846 / 180.0;
+    double la1 = best->latDeg * D2R, la2 = lat * D2R, dLon = (lon - best->lonDeg) * D2R;
+    double bearing = std::atan2(std::sin(dLon) * std::cos(la2),
+                                std::cos(la1) * std::sin(la2)
+                                - std::sin(la1) * std::cos(la2) * std::cos(dLon)) / D2R;
+    static const char* COMPASS[8] = { "N", "NE", "E", "SE", "S", "SW", "W", "NW" };
+    int octant = (int)std::floor(std::fmod(bearing + 360.0 + 22.5, 360.0) / 45.0) % 8;
+    int km = std::max(10, (int)std::lround(bestRim / 10.0) * 10);
+    std::snprintf(out, size, "%d km %s of %s", km, COMPASS[octant], best->name.c_str());
+}
 
 } // namespace
 
@@ -132,9 +169,7 @@ RegionIdentity IdentifyRegion(const LolaDem* dem, double lat, double lon)
     }
     else
     {
-        std::snprintf(r.name, sizeof(r.name), "%s %s",
-                      r.isMare ? "Unnamed mare" : "Unnamed highland",
-                      polar ? "(polar)" : "");
+        NameFromNearestFeature(lat, lon, r.name, sizeof(r.name));
         r.fePct = derivedFe;
         r.tiPct = derivedTi;
         r.thPpm = derivedTh;

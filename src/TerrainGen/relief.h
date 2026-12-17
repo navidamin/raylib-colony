@@ -36,8 +36,9 @@ const double RELIEF_ALBEDO_BLUR_KM = 2.5;
 // Which ground the district is drawn with, chosen once:
 // COLONY_DISTRICT=relief|super on the desktop, ?district=relief|super in a
 // browser.
-//   RELIEF (the default): the moon's measured relief, as above.
-//   SUPERSAMPLED: the terrain synthesizer -- the ground the site level is
+//   RELIEF: the moon's measured relief, as above.
+//   SUPERSAMPLED (the default since 2026-12-17, when the playtests preferred
+//     it for continuing into level 3): the terrain synthesizer -- the ground the site level is
 //     built from, so a descent continues it unbroken -- built at
 //     DISTRICT_SUPERSAMPLE times the size it is drawn and averaged down
 //     (on the GPU; the CPU path builds it at its budgeted size). Option 2 of

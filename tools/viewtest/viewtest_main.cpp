@@ -58,6 +58,22 @@ static const int VT_HEIGHT = 720;
 // The commentary. One block per view: what is real, and what is still wrong.
 // ---------------------------------------------------------------------------
 
+// The harness's notes and tabs in the game's own face (Exo 2), so the walk
+// reads like the game it annotates; raylib's bitmap font until loaded.
+static Font g_vtFont = { 0 };
+static void VtText(const char* t, int x, int y, int size, Color c)
+{
+    if (g_vtFont.glyphCount > 0)
+        DrawTextEx(g_vtFont, t, Vector2{ (float)x, (float)y }, (float)size, size * 0.03f, c);
+    else
+        DrawText(t, x, y, size, c);
+}
+static int VtMeasure(const char* t, int size)
+{
+    if (g_vtFont.glyphCount > 0) return (int)MeasureTextEx(g_vtFont, t, (float)size, size * 0.03f).x;
+    return MeasureText(t, size);
+}
+
 struct IssueNote
 {
     const char* severity;   // "OK" | "GAP" | "TODO"
@@ -102,7 +118,7 @@ static ViewNotes NotesForView(int level, bool hasColony)
                 {
                     {"OK",   "The synthesizer, built at twice the screen's"},
                     {"OK",   "  width and averaged down - the same ground the"},
-                    {"OK",   "  site level continues (?district=super)."},
+                    {"OK",   "  site level continues (the default)."},
                     {"OK",   "The cursor is the next rung's window: it"},
                     {"OK",   "  snaps to a 25 km grid; click descends."},
                     {"OK",   "Level card: the cursor's mean slope,"},
@@ -230,10 +246,10 @@ static void DrawIssuePanel(const ViewTestContext& ctx)
     DrawRectangle(x, y, panelW, panelH, Color{10, 12, 20, 232});
     DrawRectangleLines(x, y, panelW, panelH, Color{90, 110, 150, 255});
     DrawRectangle(x, y, panelW, 26, Color{28, 36, 58, 255});
-    DrawText("PLAYTEST NOTES  -  not shipped in game", x + pad, y + 6, 14,
+    VtText("PLAYTEST NOTES  -  not shipped in game", x + pad, y + 6, 14,
              Color{150, 170, 210, 255});
-    DrawText(vn.title, x + pad, y + 34, 20, RAYWHITE);
-    DrawText(vn.scale, x + pad, y + 58, 14, Color{150, 170, 210, 255});
+    VtText(vn.title, x + pad, y + 34, 20, RAYWHITE);
+    VtText(vn.scale, x + pad, y + 58, 14, Color{150, 170, 210, 255});
 
     int ly = y + 82;
     for (const IssueNote& n : vn.notes)
@@ -242,8 +258,8 @@ static void DrawIssuePanel(const ViewTestContext& ctx)
         if (TextIsEqual(n.severity, "OK")) c = Color{110, 220, 140, 255};
         else if (TextIsEqual(n.severity, "GAP")) c = Color{255, 130, 120, 255};
         else if (TextIsEqual(n.severity, "TODO")) c = Color{240, 200, 110, 255};
-        if (n.text[0] != ' ') DrawText(n.severity, x + pad, ly, 13, c);
-        DrawText(n.text, x + pad + 44, ly, 14, Color{225, 228, 235, 255});
+        if (n.text[0] != ' ') VtText(n.severity, x + pad, ly, 13, c);
+        VtText(n.text, x + pad + 44, ly, 14, Color{225, 228, 235, 255});
         ly += lineH;
     }
 }
@@ -269,9 +285,9 @@ static void DrawNavBar(const ViewTestContext& ctx)
                       active ? Color{40, 90, 130, 235} : Color{22, 26, 38, 215});
         DrawRectangleLines(x, y, w, (int)bar.height,
                            active ? Color{120, 200, 235, 255} : Color{60, 70, 95, 255});
-        DrawText(TextFormat("%d %s", i + 1, names[i]), x + 10, y + 7, 14,
+        VtText(TextFormat("%d %s", i + 1, names[i]), x + 10, y + 7, 14,
                  active ? RAYWHITE : Color{150, 160, 180, 255});
-        DrawText(kms[i], x + 10, y + 25, 11,
+        VtText(kms[i], x + 10, y + 25, 11,
                  active ? Color{170, 220, 245, 255} : Color{110, 120, 140, 255});
         x += w + 6;
     }
@@ -286,8 +302,8 @@ static void DrawSiteBadge(const ViewTestContext& ctx)
     int x = 14, y = VT_HEIGHT - h - 10;
     DrawRectangle(x, y, w, h, Color{10, 12, 20, 225});
     DrawRectangleLines(x, y, w, h, Color{90, 110, 150, 255});
-    DrawText(TextFormat("%s   generated terrain", region.name), x + 10, y + 7, 15, RAYWHITE);
-    DrawText(TextFormat("real coords  %+.3f deg,  %+.3f deg", p.latDeg, p.lonDeg),
+    VtText(TextFormat("%s   generated terrain", region.name), x + 10, y + 7, 15, RAYWHITE);
+    VtText(TextFormat("real coords  %+.3f deg,  %+.3f deg", p.latDeg, p.lonDeg),
              x + 10, y + 26, 13, Color{150, 200, 235, 255});
 }
 
@@ -602,6 +618,13 @@ int main(int argc, char** argv)
 
     SetTraceLogLevel(LOG_WARNING);
     InitWindow(VT_WIDTH, VT_HEIGHT, StampedTitle("Colony - Game Walk"));
+    SetExitKey(KEY_NULL);   // Esc backs up a level; it must not quit
+    g_vtFont = LoadFontEx("src/assets/fonts/Exo2-Regular.ttf", 48, nullptr, 0);
+    if (g_vtFont.glyphCount > 0)
+    {
+        GenTextureMipmaps(&g_vtFont.texture);
+        SetTextureFilter(g_vtFont.texture, TEXTURE_FILTER_TRILINEAR);
+    }
 
     InputManager::FixWebPointerUnits();
     int status = 0;

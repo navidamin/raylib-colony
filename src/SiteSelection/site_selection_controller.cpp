@@ -109,6 +109,12 @@ SurveyLayout ComputeSurveyLayout(int screenW, int screenH, Vector2 pointer,
     l.strip = Rectangle{ 0.0f, (float)(screenH - SURVEY_STRIP_H), (float)screenW,
                          (float)SURVEY_STRIP_H };
     l.pointerOnStrip = pointer.y >= screenH - SURVEY_STRIP_H;
+    Rectangle regionCard = { (float)l.regionX, (float)l.regionY, (float)l.cardW,
+                             (float)(l.fullRegionCard ? SURVEY_REGION_CARD_H : 30) };
+    Rectangle levelCard = { (float)l.levelX, (float)l.levelY, (float)l.cardW,
+                            (float)SurveyLevelCardHeight(level) };
+    l.pointerOnCard = CheckCollisionPointRec(pointer, regionCard)
+                   || (level > 0 && CheckCollisionPointRec(pointer, levelCard));
     l.pointerOnBack = l.backShown && CheckCollisionPointRec(pointer, l.backBtn);
     return l;
 }

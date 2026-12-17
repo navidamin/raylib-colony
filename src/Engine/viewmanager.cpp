@@ -26,6 +26,12 @@ ViewManager::ViewManager(int screenWidth, int screenHeight)
 ViewManager::~ViewManager() {
 }
 
+void ViewManager::SetScreenSize(int w, int h) {
+    screenWidth = w;
+    screenHeight = h;
+    camera.offset = {static_cast<float>(w)/2, static_cast<float>(h)/2};
+}
+
 void ViewManager::UpdateCamera(InputManager& inputManager) {
     if (currentView == View::Colony) {
         HandleColonyViewCamera(inputManager);

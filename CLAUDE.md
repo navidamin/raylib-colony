@@ -76,7 +76,7 @@ Two checks guard the ladder: `survey_cursor_test` (run by CI's ctest as
 if the site level comes up without its ground — regolith included — in
 a browser at 1656×960. It walks `lunar_map`, the game, the game with
 `?terrain=gpu` (the path a device with a real GPU takes), and that again
-with `?district=super`.
+with `?district=relief`.
 
 ---
 
@@ -405,8 +405,13 @@ grey in `lunar_map` and craterless in the game (the question asked the
 wrong way); on 2026-09-24 it came up blurred — WebGL1, 512 px on the
 CPU, drawn 3x stretched. WebGL2 ended the split.
 
-**The district is real relief, not synthesis.** A window at least
-`RELIEF_MIN_SPAN_KM` (150 km) tall — level 2 — is drawn from the Moon's
+**The district has two styles; supersampled is the default** (since
+2026-12-17: the playtests found it the one that continues into level 3,
+which is still synthesized from the photograph). It draws level 2 with
+the synthesizer, built at twice the screen's width on the GPU and
+averaged 2x2 down (`TerrainGpuHalve`). The other, `?district=relief` in a
+browser (`COLONY_DISTRICT=relief` on the desktop), is the Moon's **real
+relief**: a window at least `RELIEF_MIN_SPAN_KM` (150 km) tall drawn from
 measured heights: Kaguya stereo DTMs at 237 m/px, stored as detail above
 the shipped LOLA model in 4° JPEG tiles (`data/relief/`, built by
 `tools/relief/build_relief.py`), lit by the chain's own fixed north-west
@@ -416,15 +421,10 @@ detail at that scale (`relief.{h,cpp}`; `uReliefOn` in
 never preloaded: read from disk on the desktop, fetched one at a time
 from `/relief/` in the browser; a district built before its tiles arrive
 is built again when they do (`reliefPending`). The log line says
-`real relief`, and the browser test requires it. Design and the
-lighting decision: `docs/design/site-selection/level2-relief.md`.
-A second style is kept as a playtest beside it: `?district=super` in a
-browser (`COLONY_DISTRICT=super` on the desktop) draws the district with
-the synthesizer instead, built at twice the screen's width on the GPU and
-averaged 2x2 down (`TerrainGpuHalve`) — the style that continues into
-level 3, which is still synthesized from the photograph. One switch,
-`GetDistrictStyle()` (`relief.h`); every relief entry point answers "no
-tiles" under it, and the level card says which ground is on screen.
+`real relief`, and the browser test requires it in that mode. Design and
+the lighting decision: `docs/design/site-selection/level2-relief.md`.
+One switch, `GetDistrictStyle()` (`relief.h`); every relief entry point
+answers "no tiles" unless it is RELIEF.
 
 **Real coordinates.** Everything is a real lat/lon: a click on the
 globe is inverted by `OrbitalPickToLatLon`, and the chain is built for

@@ -58,6 +58,56 @@ std::string Clean(const char* text)
     return s;
 }
 
+// The ladder's type: Exo 2, the face the unit screens already use, set by
+// DrawSurveyView from the loaded fonts. Until then (or in a tool that loads
+// none) raylib's bitmap font, which had been the ladder's only face -- a
+// 10 px font scaled to nine sizes.
+const Font* g_svBody = nullptr;
+const Font* g_svBold = nullptr;
+
+float SvSpacing(int size) { return std::max(0.5f, size * 0.03f); }
+
+int SvMeasure(const char* text, int size, bool bold = false)
+{
+    const Font* f = bold ? g_svBold : g_svBody;
+    if (!f) return MeasureText(Clean(text).c_str(), size);
+    return (int)std::ceil(MeasureTextEx(*f, text, (float)size, SvSpacing(size)).x);
+}
+
+void SvText(const char* text, int x, int y, int size, Color color, bool bold = false)
+{
+    const Font* f = bold ? g_svBold : g_svBody;
+    if (!f) { DrawText(Clean(text).c_str(), x, y, size, color); return; }
+    DrawTextEx(*f, text, Vector2{ (float)x, (float)y }, (float)size, SvSpacing(size), color);
+}
+
+void SvRight(const char* text, int right, int y, int size, Color color)
+{
+    SvText(text, right - SvMeasure(text, size), y, size, color);
+}
+
+void SvTextB(const char* text, int x, int y, int size, Color color)
+{
+    SvText(text, x, y, size, color, true);
+}
+
+// A dark plate under text that sits on the ground, which is mid-grey
+// everywhere: grey-blue 13 px type straight on regolith read at about
+// 1.3:1.
+const Color SV_PLATE = { 8, 9, 14, 178 };
+void SvPlate(float x, float y, float w, float h)
+{
+    DrawRectangleRounded(Rectangle{ x, y, w, h }, 0.35f, 6, SV_PLATE);
+}
+
+// One label over the ground, on its plate.
+void SvLabel(const char* text, int x, int y, int size, Color color)
+{
+    int tw = SvMeasure(text, size);
+    SvPlate((float)x - 6.0f, (float)y - 3.0f, (float)tw + 12.0f, (float)size + 6.0f);
+    SvText(text, x, y, size, color);
+}
+
 int WrappedText(const char* text, int x, int y, int width, int fontSize, Color color)
 {
     char word[64], line[256];
@@ -72,9 +122,9 @@ int WrappedText(const char* text, int x, int y, int width, int fontSize, Color c
         while (*c == ' ') c++;
         char trial[256];
         std::snprintf(trial, sizeof(trial), "%s%s%s", line, line[0] ? " " : "", word);
-        if (MeasureText(trial, fontSize) > width && line[0])
+        if (SvMeasure(trial, fontSize) > width && line[0])
         {
-            DrawText(line, x, y + lines * (fontSize + 5), fontSize, color);
+            SvText(line, x, y + lines * (fontSize + 5), fontSize, color);
             lines++;
             std::snprintf(line, sizeof(line), "%s", word);
         }
@@ -85,7 +135,7 @@ int WrappedText(const char* text, int x, int y, int width, int fontSize, Color c
     }
     if (line[0])
     {
-        DrawText(line, x, y + lines * (fontSize + 5), fontSize, color);
+        SvText(line, x, y + lines * (fontSize + 5), fontSize, color);
         lines++;
     }
     return lines;
@@ -206,32 +256,37 @@ void GlobeCursorBox(double latDeg, double lonDeg, double spanKm, int w, int h, C
 // The hover chip: what is under the cursor, named. The whole answer on
 // the globe -- no numbers, no rectangle.
 void HoverChip(float mx, float my, const char* name, const char* sub, Color tint,
-               int screenW, const char* coord)
+               int screenW, int screenH, const char* coord)
 {
     std::string n = Clean(name), su = Clean(sub);
-    int tw = std::max(MeasureText(n.c_str(), 19), MeasureText(su.c_str(), 12));
-    if (coord) tw = std::max(tw, MeasureText(coord, 12));
+    int tw = std::max(SvMeasure(n.c_str(), 19), SvMeasure(su.c_str(), 12));
+    if (coord) tw = std::max(tw, SvMeasure(coord, 12));
     int bw = tw + 26, bh = coord ? 64 : 46;
     float bx = mx + 22.0f, by = my - 12.0f;
     if (bx + bw > screenW - 8) bx = mx - bw - 22.0f;
     if (bx < 8.0f) bx = 8.0f;
-    DrawRectangle((int)bx, (int)by, bw, bh, Color{ 12, 12, 16, 226 });
-    DrawRectangleLinesEx(Rectangle{ bx, by, (float)bw, (float)bh }, 2.0f, tint);
-    DrawText(n.c_str(), (int)bx + 12, (int)by + 6, 19, WHITE);
-    DrawText(su.c_str(), (int)bx + 12, (int)by + 28, 12, Color{ 175, 180, 192, 255 });
-    if (coord) DrawText(coord, (int)bx + 12, (int)by + 45, 12, SV_HINT);
+    by = Clamp(by, 8.0f, (float)(screenH - SURVEY_STRIP_H - bh - 8));
+    DrawRectangleRounded(Rectangle{ bx, by, (float)bw, (float)bh }, 0.12f, 6, Color{ 12, 12, 16, 226 });
+    DrawRectangleRoundedLinesEx(Rectangle{ bx, by, (float)bw, (float)bh }, 0.12f, 6, 2.0f, tint);
+    SvTextB(n.c_str(), (int)bx + 12, (int)by + 6, 19, WHITE);
+    SvText(su.c_str(), (int)bx + 12, (int)by + 28, 12, Color{ 175, 180, 192, 255 });
+    if (coord) SvText(coord, (int)bx + 12, (int)by + 45, 12, SV_HINT);
 }
 
 // Named-region boundaries at the window rungs: arcs of the real feature
 // circles crossing the view, over the ground.
-void FeatureArcsInWindow(const SurveyCursor& c, const SurveyViewport& vp, int w, int h)
+void FeatureArcsInWindow(const SurveyCursor& c, const SurveyViewport& vp, int w, int h,
+                         Rectangle cursorRect)
 {
+    // The rim is the feature's true circle on the sphere -- the one the
+    // globe draws and the naming tests against -- walked in real bearings
+    // and put on screen the way the colony markers are. It had been an
+    // ellipse in lat/lon degrees, off the true rim by 30 km at Imbrium and
+    // 240 km at South Pole-Aitken.
     double cLat = c.windowLatDeg, cLon = c.windowLonDeg, spanKm = c.windowSpanKm;
-    float pxPerKm = vp.height / (float)spanKm;
-    float cx0 = vp.x + vp.width * 0.5f, cy0 = vp.y + vp.height * 0.5f;
-    double cosC = Clamp((float)std::cos(cLat * DEG2RAD), 0.05f, 1.0f);
-    const char* insideName = nullptr;
+    const LunarRegion* inside = nullptr;
     const std::vector<LunarRegion>& all = GetLunarRegions();
+    const int N = 720;
     for (int i = 0; i < (int)all.size(); i++)
     {
         const LunarRegion& f = all[i];
@@ -239,30 +294,45 @@ void FeatureArcsInWindow(const SurveyCursor& c, const SurveyViewport& vp, int w,
         if (dist > f.radiusKm + spanKm) continue;
         if (dist < f.radiusKm - spanKm)
         {
-            if (!insideName) insideName = f.name.c_str();
+            // The one the card names: the smallest that holds the window.
+            if (!inside || f.radiusKm < inside->radiusKm) inside = &f;
             continue;
         }
-        double rDeg = f.radiusKm / MOON_KM_PER_DEG;
+        double ang = f.radiusKm / 1737.4;      // angular radius on the moon
+        double lat0 = f.latDeg * DEG2RAD, lon0 = f.lonDeg * DEG2RAD;
         Vector2 prev = { 0 };
         bool havePrev = false;
         Vector2 best = { 0 };
         float bestD = 1e9f;
-        for (int k = 0; k <= 720; k++)
+        for (int k = 0; k <= N; k++)
         {
-            double t = k / 720.0 * 2.0 * PI;
-            double la = f.latDeg + rDeg * std::cos(t);
-            double lo = f.lonDeg + rDeg * std::sin(t) /
-                        Clamp((float)std::cos(la * DEG2RAD), 0.2f, 1.0f);
-            float x = (float)(cx0 + (lo - cLon) * MOON_KM_PER_DEG * cosC * pxPerKm);
-            float y = (float)(cy0 - (la - cLat) * MOON_KM_PER_DEG * pxPerKm);
+            double bearing = 2.0 * PI * k / N;
+            double sinLat = std::sin(lat0) * std::cos(ang)
+                          + std::cos(lat0) * std::sin(ang) * std::cos(bearing);
+            sinLat = std::clamp(sinLat, -1.0, 1.0);
+            double la = std::asin(sinLat);
+            double lo = lon0 + std::atan2(std::sin(bearing) * std::sin(ang) * std::cos(lat0),
+                                          std::cos(ang) - std::sin(lat0) * sinLat);
+            double dx = 0.0, dy = 0.0;
+            SurveyLatLonToOffsetKm(c, la / DEG2RAD, lo / DEG2RAD, &dx, &dy);
+            float x = 0.0f, y = 0.0f;
+            SurveyOffsetKmToScreen(vp, spanKm, dx, dy, &x, &y);
             Vector2 pt = { x, y };
             bool on = x > -w && x < 2 * w && y > -h && y < 2 * h;
             if (on && havePrev && Vector2Distance(prev, pt) < 60.0f)
-                DrawLineEx(prev, pt, 2.0f, Color{ 240, 244, 255, 150 });
+            {
+                DrawLineEx(prev, pt, 3.0f, Color{ 6, 8, 14, 70 });
+                DrawLineEx(prev, pt, 1.5f, Color{ 240, 244, 255, 150 });
+            }
             prev = pt;
             havePrev = on;
             float dC = Vector2Distance(pt, Vector2{ w * 0.5f, h * 0.5f });
-            if (on && x > 20 && x < w - 20 && y > 80 && y < h - 90 && dC < bestD)
+            // The name sits on the rim where it is nearest the middle of
+            // the view, clear of the cards and of the cursor it would hide.
+            Rectangle keepOut = { cursorRect.x - 150.0f, cursorRect.y - 40.0f,
+                                  cursorRect.width + 170.0f, cursorRect.height + 80.0f };
+            if (on && x > 380 && x < w - 380 && y > 80 && y < h - 90 && dC < bestD
+                && !CheckCollisionPointRec(pt, keepOut))
             {
                 bestD = dC;
                 best = pt;
@@ -270,31 +340,40 @@ void FeatureArcsInWindow(const SurveyCursor& c, const SurveyViewport& vp, int w,
         }
         if (bestD < h * 0.7f)
         {
-            std::string n = Clean(f.name.c_str());
-            DrawText(n.c_str(), (int)best.x + 8, (int)best.y + 6, 15, Color{ 240, 244, 255, 200 });
+            SvLabel(f.name.c_str(), (int)best.x + 8, (int)best.y + 6, 15, Color{ 240, 244, 255, 230 });
         }
     }
-    if (insideName)
+    if (inside)
     {
-        std::string n = Clean(insideName);
-        int tw = MeasureText(n.c_str(), 17);
-        DrawText(n.c_str(), (w - tw) / 2, 58, 17, Color{ 255, 255, 255, 110 });
+        const char* t = TextFormat("inside %s", inside->name.c_str());
+        SvLabel(t, (w - SvMeasure(t, 15)) / 2, 66, 15, Color{ 235, 240, 250, 220 });
     }
 }
 
 // A line of text riding just above the cursor, in the cursor's own
 // colour: the answer where the question is.
-void CursorCallout(Rectangle r, const char* text, Color tint)
+// Kept on screen and off the cards: centred on the cursor it was cut off
+// within 120 px of either edge, and the cards drew over it.
+void CursorCallout(Rectangle r, const char* text, Color tint, int w, int h,
+                   const Rectangle* avoid, int avoidCount)
 {
     const int fs = 15;
-    int tw = MeasureText(text, fs);
-    float bw = (float)tw + 18.0f, bh = 24.0f;
-    float bx = r.x + r.width * 0.5f - bw * 0.5f;
-    float by = r.y - bh - 8.0f;
-    if (by < 4.0f) by = r.y + r.height + 8.0f;
-    DrawRectangleRec(Rectangle{ bx, by, bw, bh }, Color{ 10, 11, 16, 226 });
-    DrawRectangleLinesEx(Rectangle{ bx, by, bw, bh }, 1.5f, tint);
-    DrawText(text, (int)(bx + 9.0f), (int)(by + 5.0f), fs, tint);
+    int tw = SvMeasure(text, fs);
+    float bw = (float)tw + 20.0f, bh = 26.0f;
+    float bx = Clamp(r.x + r.width * 0.5f - bw * 0.5f, 8.0f, (float)w - bw - 8.0f);
+    auto clear = [&](float y)
+    {
+        if (y < 62.0f || y + bh > (float)h - SURVEY_STRIP_H - 4.0f) return false;
+        Rectangle b = { bx, y, bw, bh };
+        for (int i = 0; i < avoidCount; i++)
+            if (CheckCollisionRecs(b, avoid[i])) return false;
+        return true;
+    };
+    float above = r.y - bh - 8.0f, below = r.y + r.height + 8.0f;
+    float by = clear(above) ? above : clear(below) ? below : above;
+    DrawRectangleRounded(Rectangle{ bx, by, bw, bh }, 0.3f, 6, Color{ 10, 11, 16, 232 });
+    DrawRectangleRoundedLinesEx(Rectangle{ bx, by, bw, bh }, 0.3f, 6, 1.5f, tint);
+    SvText(text, (int)(bx + 10.0f), (int)(by + 5.0f), fs, tint);
 }
 
 void LadderCursor(const SurveyCursor& cursor, const SurveyViewport& viewport, Color tint)
@@ -331,6 +410,8 @@ void RenderManager::DrawSurveyView(const SiteSelectionController& ctl, const Sur
                                    const Colony* current)
 {
     (void)planet;
+    g_svBody = fontsLoaded ? &uiFont : nullptr;
+    g_svBold = fontsLoaded ? &uiHeaderFont : nullptr;
     int w = GetScreenWidth();
     int h = GetScreenHeight();
     pendingHintRowY = -1;
@@ -383,23 +464,23 @@ void RenderManager::SurveyDrawGlobeRung(const SiteSelectionController& ctl,
     int hoverIndex = 0;
     SurveyDrawGlobeMarkers(colonies, current, m, w, h, &hoverIndex);
 
-    // Header: where the globe is turned.
-    const OrbitalCamera& cam = GetOrbitalCamera();
-    DrawText("LUNAR ORBIT", 14, 12, 19, Color{ 232, 236, 245, 255 });
-    DrawText(TextFormat("sub-point %s      x%.1f", CoordText(cam.subLatDeg, cam.subLonDeg), cam.zoom),
-             14, 36, 13, Color{ 150, 160, 180, 255 });
+    // Header: the rung. (Where the globe is turned and how far it is zoomed
+    // were a debug readout; the shell's ?debug=1 badge is the place for
+    // those.)
+    SvTextB("LUNAR ORBIT", 14, 12, 19, Color{ 232, 236, 245, 255 });
+    SvText("Level 1 of 3 - which economy?", 14, 36, 14, Color{ 170, 180, 200, 255 });
 
     if (hoverIndex > 0)
     {
         HoverChip(m.x, m.y, TextFormat("COLONY %d", hoverIndex), "click to open it",
-                  GOLD, w, nullptr);
+                  GOLD, w, h, nullptr);
     }
     else if (onGround)
     {
         Crosshair(m, tint);
         if (!layout.hintKey)
         {
-            HoverChip(m.x, m.y, hoverId.name, hoverId.terrane, tint, w,
+            HoverChip(m.x, m.y, hoverId.name, hoverId.terrane, tint, w, h,
                       CoordText(ctl.HoverLat(), ctl.HoverLon()));
         }
     }
@@ -439,7 +520,7 @@ void RenderManager::SurveyDrawWindowRung(const SiteSelectionController& ctl,
         if (span >= RELIEF_MIN_SPAN_KM) ReliefPrefetch(vLat, vLon, span);
     }
     SurveyDrawGround(*c, vp, ctl.ZoomK(), w, h);
-    if (c->windowSpanKm >= 25.0) FeatureArcsInWindow(*c, vp, w, h);
+    if (c->windowSpanKm >= 25.0) FeatureArcsInWindow(*c, vp, w, h, SurveyCursorRect(*c, vp));
     SurveyDrawWindowMarkers(*c, vp, colonies, current);
 
     Color tint = haveVerdict ? (verdict.allowed ? SV_GREEN : SV_RED) : SV_CURSOR;
@@ -449,17 +530,27 @@ void RenderManager::SurveyDrawWindowRung(const SiteSelectionController& ctl,
         const char* say = (haveVerdict && verdict.allowed)
             ? "Click to found the colony here"
             : "Refused - move to better ground";
-        CursorCallout(SurveyCursorRect(*c, vp), say, tint);
+        Rectangle cards[2] = {
+            { (float)layout.regionX, (float)layout.regionY, (float)layout.cardW,
+              (float)(layout.fullRegionCard ? SURVEY_REGION_CARD_H : 30) },
+            { (float)layout.levelX, (float)layout.levelY, (float)layout.cardW,
+              (float)SurveyLevelCardHeight(ctl.Level()) },
+        };
+        CursorCallout(SurveyCursorRect(*c, vp), say, tint, w, h, cards, 2);
     }
 
     // Header: the rung, its window, where it is.
     double lat = 0.0, lon = 0.0;
     SurveyCursorLatLon(*c, &lat, &lon);
-    DrawText(TextFormat("LEVEL %d  %s", ctl.Level() + 1, ladder[ctl.Level()].name),
-             14, 12, 19, Color{ 232, 236, 245, 255 });
-    DrawText(TextFormat("%.0f km window     cursor %.1f km     %s",
-                        c->windowSpanKm, c->footprintKm, CoordText(lat, lon)),
-             14, 36, 13, Color{ 150, 160, 180, 255 });
+    {
+        const char* top = TextFormat("LEVEL %d  %s", ctl.Level() + 1, ladder[ctl.Level()].name);
+        std::string sub = TextFormat("%.0f km window   -   cursor %.1f km   -   %s",
+                                     c->windowSpanKm, c->footprintKm, CoordText(lat, lon));
+        int tw = std::max(SvMeasure(top, 19, true), SvMeasure(sub.c_str(), 14));
+        SvPlate(6.0f, 6.0f, (float)tw + 18.0f, 52.0f);
+        SvTextB(top, 14, 10, 19, Color{ 232, 236, 245, 255 });
+        SvText(sub.c_str(), 14, 34, 14, Color{ 180, 190, 210, 255 });
+    }
 
     // Cards. The region is fixed from the claim; the level card is the
     // rung's own measured ground.
@@ -481,35 +572,18 @@ void RenderManager::SurveyDrawWindowRung(const SiteSelectionController& ctl,
         DrawRectangleLinesEx(Rectangle{ (float)layout.regionX, (float)layout.regionY,
                                         (float)layout.cardW, (float)sh }, 1.0f, SV_LINE);
         std::string n = Clean(shown.name);
-        DrawText(n.c_str(), layout.regionX + 10, layout.regionY + 8, 15, WHITE);
-        int aw = MeasureText(arch.name, 12) + 12;
+        SvText(n.c_str(), layout.regionX + 10, layout.regionY + 8, 15, WHITE);
+        int aw = SvMeasure(arch.name, 12) + 12;
         DrawRectangleLinesEx(Rectangle{ (float)(layout.regionX + layout.cardW - aw - 8),
                                         (float)(layout.regionY + 5), (float)aw, 20.0f },
                              1.0f, arch.tint);
-        DrawText(arch.name, layout.regionX + layout.cardW - aw - 2, layout.regionY + 9, 12,
+        SvText(arch.name, layout.regionX + layout.cardW - aw - 2, layout.regionY + 9, 12,
                  arch.tint);
     }
     SurveyDrawLevelCard(ctl.Level(), ctl.Ground(),
                         haveVerdict ? &ctl.Buildability() : nullptr,
                         haveVerdict ? &verdict : nullptr,
                         layout.levelX, levelY, layout.cardW);
-
-    // The district says which ground it is drawn with (relief.h): two
-    // styles are played side by side, and a screenshot must tell them
-    // apart. Where the relief style has too few tiles it is the
-    // synthesizer, and says so rather than claiming relief.
-    const double groundSpan = WindowTextureSpanKm(c->windowSpanKm);
-    if (groundSpan >= RELIEF_MIN_SPAN_KM)
-    {
-        bool relief = GetDistrictStyle() == DistrictStyle::RELIEF;
-        double wLat = c->windowLatDeg, wLon = c->windowLonDeg;
-        const char* ground = !relief
-            ? (TerrainChainOnGpu() ? "supersampled synthesis" : "synthesis (CPU: not supersampled)")
-            : !ReliefWindowSettled(wLat, wLon, groundSpan) ? "real relief (loading)"
-            : ReliefWindowCovered(wLat, wLon, groundSpan) ? "real relief"
-            : "synthesis (no relief here)";
-        DrawText(TextFormat("ground: %s", ground), layout.levelX + 12, levelY + 160, 13, SV_DIM);
-    }
 }
 
 // The rung's ground: the window's chain texture, widened past the rung's
@@ -591,7 +665,7 @@ void RenderManager::SurveyDrawFlight(const SiteSelectionController& ctl,
     int sh = SURVEY_STRIP_H, y = h - sh;
     DrawRectangle(0, y, w, sh, SV_CARD_BG);
     DrawRectangle(0, y, w, 1, SV_STRIP_LINE);
-    DrawText("Descending...", 16, y + 12, 16, SV_HINT);
+    SvText("Descending...", 16, y + 12, 16, SV_HINT);
 }
 
 // ---------------------------------------------------------------------------
@@ -613,11 +687,17 @@ void RenderManager::SurveyDrawRegionCard(const RegionIdentity& id, int level, in
 
     DrawRectangle(px, py, pw, ph, SV_CARD_BG);
     DrawRectangleLinesEx(Rectangle{ (float)px, (float)py, (float)pw, (float)ph }, 2.0f, SV_LINE);
-    DrawText(level == 0 ? "REGION - CLAIMING" : "REGION - UNDER THIS WINDOW",
+    SvText(level == 0 ? "REGION - CLAIMING" : "REGION - UNDER THIS WINDOW",
              px + 12, py + 10, 15, SV_LINE);
-    DrawText(name.c_str(), px + 12, py + 32, 25, WHITE);
-    DrawText(sub.c_str(), px + 12, py + 62, 13, SV_FAINT);
-    HintUnderline(px + 12, py + 77, MeasureText(sub.c_str(), 13), SV_LINE_FAINT);
+    // Fitted: "140 km NW of Mare Serenitatis" does not fit at 25.
+    int nameSize = 25;
+    while (nameSize > 17 && SvMeasure(name.c_str(), nameSize, true) > pw - 24) nameSize--;
+    SvTextB(name.c_str(), px + 12, py + 32 + (25 - nameSize) / 2, nameSize, WHITE);
+    // The compound rock strings ran up to 130 px past the card.
+    int subSize = 13;
+    while (subSize > 10 && SvMeasure(sub.c_str(), subSize) > pw - 24) subSize--;
+    SvText(sub.c_str(), px + 12, py + 62, subSize, SV_FAINT);
+    HintUnderline(px + 12, py + 77, std::min(pw - 24, SvMeasure(sub.c_str(), subSize)), SV_LINE_FAINT);
     if (hoverKey && std::strcmp(hoverKey, "rock") == 0)
     {
         hintRowY = py + 62;
@@ -625,11 +705,11 @@ void RenderManager::SurveyDrawRegionCard(const RegionIdentity& id, int level, in
     }
 
     // archetype chip
-    int chipW = MeasureText(arch.name, 14) + 16;
+    int chipW = SvMeasure(arch.name, 14) + 16;
     DrawRectangle(px + 12, py + 82, chipW, 22, Color{ arch.tint.r, arch.tint.g, arch.tint.b, 40 });
     DrawRectangleLinesEx(Rectangle{ (float)(px + 12), (float)(py + 82), (float)chipW, 22.0f },
                          1.0f, arch.tint);
-    DrawText(arch.name, px + 20, py + 86, 14, arch.tint);
+    SvText(arch.name, px + 20, py + 86, 14, arch.tint);
 
     int rowY = py + 116;
     struct Row { const char* label; const char* key; float value; float scale; const char* unit; };
@@ -641,9 +721,10 @@ void RenderManager::SurveyDrawRegionCard(const RegionIdentity& id, int level, in
     for (int i = 0; i < 3; i++)
     {
         const Row& r = rows[i];
-        DrawText(r.label, px + 12, rowY, 14, SV_DIM);
-        HintUnderline(px + 12, rowY + 15, MeasureText(r.label, 14), SV_LINE_FAINT);
-        DrawText(TextFormat(TextFormat("%%.1f %s", r.unit), r.value), px + pw - 88, rowY, 14, SV_DIM);
+        SvText(r.label, px + 12, rowY, 14, SV_DIM);
+        HintUnderline(px + 12, rowY + 15, SvMeasure(r.label, 14), SV_LINE_FAINT);
+        const char* v = TextFormat(TextFormat("%%.1f %s", r.unit), r.value);
+        SvText(v, px + pw - 12 - SvMeasure(v, 14), rowY, 14, SV_DIM);
         MiniBar(px + 12, rowY + 17, pw - 24, r.value / r.scale, SV_LINE);
         if (hoverKey && std::strcmp(hoverKey, r.key) == 0)
         {
@@ -652,14 +733,14 @@ void RenderManager::SurveyDrawRegionCard(const RegionIdentity& id, int level, in
         }
         rowY += (i == 2) ? 34 : 32;
     }
-    DrawText(id.latitudeNote, px + 12, rowY, 13, SV_FAINT);
-    HintUnderline(px + 12, rowY + 15, MeasureText(id.latitudeNote, 13), SV_LINE_FAINT);
+    SvText(id.latitudeNote, px + 12, rowY, 13, SV_FAINT);
+    HintUnderline(px + 12, rowY + 15, SvMeasure(id.latitudeNote, 13), SV_LINE_FAINT);
     if (hoverKey && std::strcmp(hoverKey, "psr") == 0)
     {
         hintRowY = rowY;
         hint = GetPsrHint(psrKm);
     }
-    DrawText("orbital survey - one value per region, never refines",
+    SvText("orbital survey - one value per region, never refines",
              px + 12, py + ph - 20, 12, SV_NOTE);
 
     if (hintRowY >= 0)
@@ -683,7 +764,7 @@ void RenderManager::SurveyDrawHintTooltip()
                Color{ SV_HINT.r, SV_HINT.g, SV_HINT.b, 130 });
     DrawRectangle(x, rowY - 10, w, h, Color{ 16, 17, 22, 236 });
     DrawRectangleLinesEx(Rectangle{ (float)x, (float)(rowY - 10), (float)w, (float)h }, 1.0f, SV_HINT);
-    DrawText(pendingHint.title, x + pad, rowY - 10 + 10, 14, SV_HINT);
+    SvText(pendingHint.title, x + pad, rowY - 10 + 10, 14, SV_HINT);
     WrappedText(pendingHint.text, x + pad, rowY - 10 + 32, w - 2 * pad, 13,
                 Color{ 208, 212, 222, 255 });
     pendingHintRowY = -1;
@@ -700,73 +781,73 @@ void RenderManager::SurveyDrawLevelCard(int level, const GroundStats& g,
         ? (verdict->allowed ? SV_GREEN : SV_RED) : SV_CURSOR;
     DrawRectangle(px, py, pw, ph, SV_CARD_BG);
     DrawRectangleLinesEx(Rectangle{ (float)px, (float)py, (float)pw, (float)ph }, 2.0f, line);
-    DrawText(TextFormat("LEVEL %d / %d", level + 1, SITE_LEVELS), px + 12, py + 10, 15, SV_FAINT);
-    DrawText(SiteLevelQuestion(level), px + 12, py + 30, 21, line);
+    SvText(TextFormat("LEVEL %d / %d", level + 1, SITE_LEVELS), px + 12, py + 10, 15, SV_FAINT);
+    SvTextB(SiteLevelQuestion(level), px + 12, py + 30, 21, line);
 
     int rowY = py + 64;
     if (level == 0)
     {
-        DrawText("terrane, rock and latitude decide the", px + 12, rowY, 14, SV_DIM);
-        DrawText("economy. Chemistry locks HERE - the",   px + 12, rowY + 19, 14, SV_DIM);
-        DrawText("region card never changes below this.", px + 12, rowY + 38, 14, SV_DIM);
-        DrawText("click = claim the region, fly to its district", px + 12, rowY + 62, 13, SV_FAINT);
+        SvText("terrane, rock and latitude decide the", px + 12, rowY, 14, SV_DIM);
+        SvText("economy. Chemistry locks HERE - the",   px + 12, rowY + 19, 14, SV_DIM);
+        SvText("region card never changes below this.", px + 12, rowY + 38, 14, SV_DIM);
+        SvText("click = claim the region, fly to its district", px + 12, rowY + 62, 13, SV_FAINT);
         return;
     }
 
     if (level <= SITE_LEVELS - 2)
     {
-        DrawText("window mean slope", px + 12, rowY, 14, SV_DIM);
-        DrawText(TextFormat("%.1f deg", g.meanSlope), px + pw - 92, rowY, 14, SV_DIM);
+        SvText("window mean slope", px + 12, rowY, 14, SV_DIM);
+        SvRight(TextFormat("%.1f deg", g.meanSlope), px + pw - 12, rowY, 14, SV_DIM);
         rowY += 21;
-        DrawText("buildable ground", px + 12, rowY, 14, SV_DIM);
+        SvText("buildable ground", px + 12, rowY, 14, SV_DIM);
         Color bTint = g.buildableFrac > 0.7f ? Color{ 120, 220, 140, 255 }
                     : g.buildableFrac > 0.3f ? SV_AMBER : Color{ 240, 120, 100, 255 };
-        DrawText(TextFormat("%.0f %%", g.buildableFrac * 100.0f), px + pw - 92, rowY, 14, bTint);
+        SvRight(TextFormat("%.0f %%", g.buildableFrac * 100.0f), px + pw - 12, rowY, 14, bTint);
         rowY += 21;
-        DrawText("relief", px + 12, rowY, 14, SV_DIM);
-        DrawText(TextFormat("%.0f m", g.reliefM), px + pw - 92, rowY, 14, SV_DIM);
+        SvText("relief", px + 12, rowY, 14, SV_DIM);
+        SvRight(TextFormat("%.0f m", g.reliefM), px + pw - 12, rowY, 14, SV_DIM);
         rowY += 25;
-        DrawText("click = descend into the cursor", px + 12, rowY, 13, SV_FAINT);
+        SvText("click = descend into the cursor", px + 12, rowY, 13, SV_FAINT);
     }
     else if (siteB)
     {
         // Same source as the verdict below it, or the panel argues with
         // itself.
         Color bad = Color{ 240, 120, 100, 255 };
-        DrawText("mean slope", px + 12, rowY, 14, SV_DIM);
-        DrawText(TextFormat("%.1f deg", siteB->meanSlopeDeg), px + pw - 92, rowY, 14,
+        SvText("mean slope", px + 12, rowY, 14, SV_DIM);
+        SvRight(TextFormat("%.1f deg", siteB->meanSlopeDeg), px + pw - 12, rowY, 14,
                  siteB->meanSlopeDeg > SITE_MAX_MEAN_SLOPE_DEG ? bad : SV_DIM);
         rowY += 21;
-        DrawText("peak slope", px + 12, rowY, 14, SV_DIM);
-        DrawText(TextFormat("%.1f deg", siteB->maxSlopeDeg), px + pw - 92, rowY, 14,
+        SvText("peak slope", px + 12, rowY, 14, SV_DIM);
+        SvRight(TextFormat("%.1f deg", siteB->maxSlopeDeg), px + pw - 12, rowY, 14,
                  siteB->maxSlopeDeg > SITE_MAX_PEAK_SLOPE_DEG ? bad : SV_DIM);
         rowY += 21;
-        DrawText("roughness", px + 12, rowY, 14, SV_DIM);
-        DrawText(TextFormat("%.0f m", siteB->roughnessM), px + pw - 92, rowY, 14,
+        SvText("roughness", px + 12, rowY, 14, SV_DIM);
+        SvRight(TextFormat("%.0f m", siteB->roughnessM), px + pw - 12, rowY, 14,
                  siteB->roughnessM > SITE_MAX_ROUGHNESS_M ? bad : SV_DIM);
         rowY += 21;
-        DrawText("relief", px + 12, rowY, 14, SV_DIM);
-        DrawText(TextFormat("%.0f m", siteB->reliefM), px + pw - 92, rowY, 14, SV_DIM);
+        SvText("relief", px + 12, rowY, 14, SV_DIM);
+        SvRight(TextFormat("%.0f m", siteB->reliefM), px + pw - 12, rowY, 14, SV_DIM);
         rowY += 25;
     }
     else
     {
-        DrawText("no elevation model: the ground cannot be judged", px + 12, rowY, 13, SV_FAINT);
+        SvText("no elevation model: the ground cannot be judged", px + 12, rowY, 13, SV_FAINT);
         return;
     }
 
     if (level == SITE_LEVELS - 1 && siteB && verdict)
     {
-        DrawText(TextFormat("illumination   %.0f %%", siteB->illumination * 100.0f),
-                 px + 12, rowY, 14, SV_DIM);
+        SvText("illumination", px + 12, rowY, 14, SV_DIM);
+        SvRight(TextFormat("%.0f %%", siteB->illumination * 100.0f), px + pw - 12, rowY, 14, SV_DIM);
         rowY += 21;
-        DrawText(TextFormat("perm. shadow   %s", siteB->isPsr ? "YES" : "no"),
-                 px + 12, rowY, 14, siteB->isPsr ? SV_HINT : SV_DIM);
+        SvText("permanent shadow", px + 12, rowY, 14, SV_DIM);
+        SvRight(siteB->isPsr ? "YES" : "no", px + pw - 12, rowY, 14, siteB->isPsr ? SV_HINT : SV_DIM);
         rowY += 21;
-        DrawText(TextFormat("earth link     %.0f %%", siteB->earthVisibility * 100.0f),
-                 px + 12, rowY, 14, SV_DIM);
+        SvText("Earth link", px + 12, rowY, 14, SV_DIM);
+        SvRight(TextFormat("%.0f %%", siteB->earthVisibility * 100.0f), px + pw - 12, rowY, 14, SV_DIM);
         rowY += 27;
-        DrawText(verdict->reason, px + 12, rowY, 16, line);
+        SvText(verdict->reason, px + 12, rowY, 16, line);
     }
 }
 
@@ -818,14 +899,14 @@ void RenderManager::SurveyDrawStrip(const SiteSelectionController& ctl, const Su
         bool over = layout.pointerOnBack;
         DrawRectangleRec(b, over ? Color{ 44, 52, 70, 255 } : Color{ 30, 34, 44, 255 });
         DrawRectangleLinesEx(b, 1.0f, Color{ 120, 145, 190, 255 });
-        DrawText("< BACK", (int)b.x + 9, (int)b.y + 5, 14, Color{ 190, 205, 230, 255 });
+        SvText("< BACK", (int)b.x + 9, (int)b.y + 5, 14, Color{ 190, 205, 230, 255 });
         msgX = (int)(b.x + b.width) + 14;
     }
-    DrawText(msg, msgX, y + 12, narrow ? 14 : 16, SV_STRIP_TEXT);
+    SvText(msg, msgX, y + 12, narrow ? 14 : 16, SV_STRIP_TEXT);
     if (!narrow)
     {
         const char* lvl = TextFormat("LEVEL %d / %d", ctl.Level() + 1, SITE_LEVELS);
-        DrawText(lvl, w - MeasureText(lvl, 16) - 16, y + 12, 16, SV_HINT);
+        SvText(lvl, w - SvMeasure(lvl, 16) - 16, y + 12, 16, SV_HINT);
     }
 }
 
@@ -852,7 +933,7 @@ void RenderManager::SurveyDrawGlobeMarkers(std::vector<Colony*>& colonies, const
         DrawCircleV(Vector2{ x, y }, r, ColorAlpha(c, 0.25f));
         DrawRing(Vector2{ x, y }, r - 2.0f, r, 0.0f, 360.0f, 24, c);
         DrawCircleV(Vector2{ x, y }, 2.5f, c);
-        DrawText(TextFormat("COLONY %d", index), (int)x + 12, (int)y - 8, 14, c);
+        SvLabel(TextFormat("COLONY %d", index), (int)x + 14, (int)y - 8, 14, c);
     }
 }
 
@@ -877,6 +958,6 @@ void RenderManager::SurveyDrawWindowMarkers(const SurveyCursor& cursor, const Su
         DrawCircleV(Vector2{ x, y }, rPx, ColorAlpha(c, 0.18f));
         DrawRing(Vector2{ x, y }, rPx - 2.0f, rPx, 0.0f, 360.0f, 48, c);
         DrawCircleV(Vector2{ x, y }, 3.0f, c);
-        DrawText(TextFormat("COLONY %d", index), (int)(x + rPx + 6.0f), (int)y - 8, 14, c);
+        SvLabel(TextFormat("COLONY %d", index), (int)(x + rPx + 8.0f), (int)y - 8, 14, c);
     }
 }

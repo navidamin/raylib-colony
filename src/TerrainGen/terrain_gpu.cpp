@@ -1377,6 +1377,16 @@ SavedGl SaveGl()
     s.fbo = rlGetActiveFramebuffer();
     s.w = rlGetFramebufferWidth();
     s.h = rlGetFramebufferHeight();
+    // On the screen, its size is the window's now: rlgl's own record is set
+    // at start-up and by texture targets, never by a resize, so once the
+    // window could change size (the browser canvas fills the viewport) the
+    // record put the screen back at 1280x720 and every frame after a build
+    // was drawn in its corner.
+    if (s.fbo == 0)
+    {
+        s.w = GetRenderWidth();
+        s.h = GetRenderHeight();
+    }
     return s;
 }
 

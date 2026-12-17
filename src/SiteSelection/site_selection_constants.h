@@ -113,7 +113,7 @@ inline int SurveyLevelCardHeight(int level)
     // The site rung's verdict line is 16 pt at py + 221; the card has to
     // clear it.
     if (level == SITE_LEVELS - 1) return 252;
-    if (level == SITE_LEVELS - 2) return 208;
+    if (level == SITE_LEVELS - 2) return 164;
     return 164;
 }
 

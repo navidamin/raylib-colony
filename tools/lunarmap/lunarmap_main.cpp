@@ -3948,6 +3948,7 @@ int main(int argc, char** argv)
     SetTraceLogLevel(LOG_WARNING);
     InitWindow(app.options.width, app.options.height,
                StampedTitle("lunar_map - LOLA elevation"));
+    SetExitKey(KEY_NULL);   // Esc backs up a level; it must not quit
 
     // The chain's first build was dominated by decoding one 8192x4096
     // JPEG, not by any chain work -- a pause in the middle of a descent

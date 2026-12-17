@@ -56,6 +56,10 @@ struct SurveyLayout
     const char* hintKey = nullptr;       // region-card row under the pointer
     bool pointerOnStrip = false;
     bool pointerOnBack = false;
+    // Over a card: the click is the card's, not the ground's. A click there
+    // used to fall through, and at the site rung could found a colony
+    // under the card where the player could not see the cursor.
+    bool pointerOnCard = false;
     // The ground under the pointer is inside the polar cap the frames
     // cannot draw yet (SITE_POLAR_FRAME_LAT_DEG): claims there are
     // refused, and the strip says why.

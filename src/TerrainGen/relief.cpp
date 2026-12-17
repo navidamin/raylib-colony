@@ -227,7 +227,9 @@ DistrictStyle GetDistrictStyle()
             if (web != 0) v = (web == 2) ? "super" : "relief";
         }
 #endif
-        bool super = v && std::strcmp(v, "super") == 0;
+        // Supersampled unless relief is asked for: the playtests found it
+        // the style that continues into level 3 (level2-relief.md 6).
+        bool super = !(v && std::strcmp(v, "relief") == 0);
         TraceLog(LOG_INFO, "TERRAIN: district style: %s",
                  super ? "supersampled" : "real relief");
         return super ? DistrictStyle::SUPERSAMPLED : DistrictStyle::RELIEF;

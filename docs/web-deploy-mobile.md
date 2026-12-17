@@ -93,8 +93,19 @@ viewport-sized frame into a 1280x720 buffer, which the browser then
 stretched: bottom-left corner only, ~1.25x, cursor off by the same
 factor. Such a page sets `window.COLONY_CANVAS_FREE = true` before its
 first frame (see `SyncWebCanvasToViewport` in `lunarmap_main.cpp`), and
-`fitCanvas` then leaves both the framebuffer and the CSS box to it. The
-game and the playtest never set it and are unaffected.
+`fitCanvas` then leaves both the framebuffer and the CSS box to it.
+
+**The game sizes its own frame too** (since 2026-12-17,
+`Engine::SyncScreenSize`): a 1280x720 frame fitted to a 1920x969 window
+left 98 px of black each side and was stretched soft. The canvas now
+fills the viewport and the game draws at the viewport's own shape, never
+under 720 tall or 960 wide (a phone gets a bigger frame shown smaller, as
+before) and never over 2560 on the long side; the managers learn the new
+size once a frame. One trap it exposed: rlgl records the screen's size at
+start-up and never on a resize, so the terrain passes' GL restore put the
+viewport back at 1280x720 after every build and the next frames were
+drawn in the corner (`SaveGl` now reads `GetRenderWidth()`). The walk
+(`/ladder/walk/`) and the prospecting playtest still render 1280x720.
 
 ## The mouse arrives in CSS pixels (emscripten 3.1.64 GLFW)
 

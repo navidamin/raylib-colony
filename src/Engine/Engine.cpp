@@ -4,6 +4,7 @@
 #include "site_selection_constants.h"
 #include "terrain_synthesis.h"
 #include "lunar_globe.h"
+#include <algorithm>
 #include <ctime>
 #include <cmath>
 #include <cstdlib>
@@ -25,7 +26,18 @@ Engine::Engine(int screenWidth, int screenHeight, const char* title)
       pointerDiag(false),
       mouseScale(1.0f)
 {
+#ifdef __EMSCRIPTEN__
+    // The page's canvas is the game's to size (SyncScreenSize): the shell's
+    // fit stops pinning it to 1280x720 and letterboxing it.
+    EM_ASM({ window.COLONY_CANVAS_FREE = true; });
+#else
+    SetConfigFlags(FLAG_WINDOW_RESIZABLE);
+#endif
     InitWindow(screenWidth, screenHeight, StampedTitle(title));
+    // Esc is "back up" everywhere in the game. raylib's default quit key is
+    // also Esc, so on the desktop the first Esc closed the game; the window's
+    // own close button is the way out.
+    SetExitKey(KEY_NULL);
     InputManager::FixWebPointerUnits();
     SetTargetFPS(60);
     // A compositor that magnifies the window but hands the pointer over in
@@ -65,7 +77,43 @@ void Engine::InitGame() {
     viewManager.SetCurrentView(View::Menu);
 }
 
+void Engine::SyncScreenSize() {
+#ifdef __EMSCRIPTEN__
+    // The game is drawn at the viewport's own shape, so nothing is
+    // letterboxed: a 1280x720 frame fitted to a 1920x969 window left 98 px
+    // of black each side. Never under 720 tall or 960 wide -- the layouts
+    // were made for 720 -- so a phone gets a larger frame shown smaller,
+    // as before; never over 2560 on the long side.
+    static int lastCw = 0, lastCh = 0;
+    int cw = EM_ASM_INT({ return document.documentElement.clientWidth; });
+    int ch = EM_ASM_INT({ return document.documentElement.clientHeight; });
+    if (cw >= 240 && ch >= 240 && (cw != lastCw || ch != lastCh)) {
+        lastCw = cw;
+        lastCh = ch;
+        double s = std::max(1.0, std::max(720.0 / ch, 960.0 / cw));
+        s = std::min(s, 2560.0 / std::max(cw, ch));
+        SetWindowSize((int)std::lround(cw * s), (int)std::lround(ch * s));
+        EM_ASM({
+            var c = document.getElementById('canvas');
+            if (!c) return;
+            c.style.setProperty('max-width', 'none', 'important');
+            c.style.setProperty('max-height', 'none', 'important');
+            c.style.setProperty('width', $0 + 'px', 'important');
+            c.style.setProperty('height', $1 + 'px', 'important');
+        }, cw, ch);
+    }
+#endif
+    int w = GetScreenWidth(), h = GetScreenHeight();
+    if (w > 0 && h > 0 && (w != screenWidth || h != screenHeight)) {
+        screenWidth = w;
+        screenHeight = h;
+        viewManager.SetScreenSize(w, h);
+        renderManager.SetScreenSize(w, h);
+    }
+}
+
 void Engine::UpdateFrame() {
+    SyncScreenSize();
     HandleInput();
     Update();
     Draw();

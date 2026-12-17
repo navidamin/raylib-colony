@@ -21,6 +21,10 @@ public:
     void InitGame();
     void Run();
     void UpdateFrame();
+    // The frame is the window: in a browser the canvas fills the viewport,
+    // on the desktop the window can be resized. Every manager learns the
+    // new size here, once a frame, before anything reads it.
+    void SyncScreenSize();
 
 private:
     int screenWidth;
