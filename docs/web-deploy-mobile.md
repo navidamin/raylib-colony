@@ -216,6 +216,15 @@ directory:
 
 ## Ops gotchas
 
+- **The shared site after a quiet month** (2026-12-17). Each deploy carries
+  the other branch's folders from that branch's last Pages artifact, which
+  lives 30 days; after both branches had been quiet since September
+  neither could deploy. The overlay step now falls back to carrying the
+  other branch's folders (`/playtest/`, `/extraction/`, and `/sectview/`)
+  from the live site, and fails only if neither source has them.
+- **`ubuntu-latest` moved to 26.04** (Dec 2026) and Playwright 1.56.1
+  will not install Chromium there; the deploy's build job is pinned to
+  `ubuntu-24.04`.
 - The GitHub App integration **cannot** dispatch or re-run workflows
   (403). Retrigger by pushing a commit that touches the workflow's
   `paths` filter.

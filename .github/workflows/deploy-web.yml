@@ -199,6 +199,28 @@ jobs:
         GH_TOKEN: ${{ github.token }}
       run: |
         set +e
+        # The live site, for when the other branch has no artifact left to
+        # copy: a Pages artifact lives 30 days, so a branch that has not
+        # deployed for a month has none -- on 2026-12-17 both this branch's
+        # and the excavation branch's were from September, and neither
+        # could deploy. Its pages are still on the live site, so they are
+        # carried from there: each folder's index.html, and every file it
+        # or its scripts name (.js, .wasm, .data and the like).
+        SITE="https://${GITHUB_REPOSITORY_OWNER}.github.io/${GITHUB_REPOSITORY#*/}"
+        carry_live() {
+          name="$1"
+          [ -e "deploy/$name" ] && return 0
+          mkdir -p "_live/$name"
+          curl -fsSL "$SITE/$name/" -o "_live/$name/index.html" || { rm -rf "_live/${name:?}"; return 1; }
+          for pass in 1 2; do
+            for ref in $(cat _live/$name/* 2>/dev/null | grep -aoE '[A-Za-z0-9_.-]+\.(js|wasm|data|json|png|jpg|ttf|css)' | sort -u); do
+              [ -e "_live/$name/$ref" ] && continue
+              curl -fsSL "$SITE/$name/$ref" -o "_live/$name/$ref" 2>/dev/null || rm -f "_live/$name/$ref"
+            done
+          done
+          cp -r "_live/$name" "deploy/$name"
+          echo "carried /$name/ from the live site: $(ls _live/$name | tr '\n' ' ')"
+        }
         for BR in claude/excavation-module-design-jhp3v1; do
           # Not --branch or --status: later on 2026-09-24 GitHub's filtered
           # listing went stale and gave only this branch's August runs,
@@ -208,10 +230,6 @@ jobs:
           RUNS=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow deploy-web.yml \
                  --limit 60 --json databaseId,headBranch,conclusion \
                  --jq "[.[] | select(.headBranch == \"$BR\" and .conclusion == \"success\")][:3] | .[].databaseId")
-          if [ -z "$RUNS" ]; then
-            echo "::error::no successful deploy of $BR among this workflow's last 60 runs -- not publishing a site without its pages; the live site stays as it is"
-            exit 1
-          fi
           got=""
           for RUN_ID in $RUNS; do
             for attempt in 1 2 3; do
@@ -224,8 +242,14 @@ jobs:
             done
           done
           if [ -z "$got" ]; then
-            echo "::error::could not fetch $BR's site from any of runs $(echo $RUNS) -- not publishing a site without its pages; the live site stays as it is"
-            exit 1
+            echo "::warning::no artifact of $BR left to copy (runs: $(echo $RUNS)) -- carrying its folders from the live site"
+            ok=0
+            for name in playtest extraction; do carry_live "$name" && ok=1; done
+            if [ "$ok" != 1 ]; then
+              echo "::error::could not carry $BR's pages from its artifacts or from the live site -- not publishing a site without its pages; the live site stays as it is"
+              exit 1
+            fi
+            continue
           fi
           echo "copying $BR's folders from its run $got"
           for d in _other_x/*/; do
@@ -242,7 +266,10 @@ jobs:
             fi
           done
         done
-        rm -rf _other _other_x
+        # The Sect view playtest (sect-view-domeforge) adds /sectview/ to the
+        # live site; keep it there.
+        carry_live sectview || true
+        rm -rf _other _other_x _live
         true
         # NOTE: this branch must NOT build or copy its own /playtest/ or
         # /extraction/ -- the excavation branch owns those and the loop
