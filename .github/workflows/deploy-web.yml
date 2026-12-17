@@ -50,7 +50,10 @@ concurrency:
 
 jobs:
   build:
-    runs-on: ubuntu-latest
+    # Pinned: ubuntu-latest moved to 26.04 (Dec 2026), where the browser
+    # check's Playwright 1.56.1 refuses to install Chromium and the deploy
+    # failed before publishing anything.
+    runs-on: ubuntu-24.04
 
     steps:
     - name: Checkout repository
