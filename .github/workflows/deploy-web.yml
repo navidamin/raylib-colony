@@ -100,6 +100,7 @@ jobs:
         node tools/lunarmap/web_site_level_test.mjs build/src colony_game
         node tools/lunarmap/web_site_level_test.mjs build/src colony_game gpu
         node tools/lunarmap/web_site_level_test.mjs build/src colony_game gpu relief
+        node tools/lunarmap/web_site_level_test.mjs build/src colony_game gpu surface
 
     - name: Prepare deployment directory
       run: |

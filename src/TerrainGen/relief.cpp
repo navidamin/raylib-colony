@@ -237,6 +237,32 @@ DistrictStyle GetDistrictStyle()
     return style;
 }
 
+GroundStyle GetGroundStyle()
+{
+    static const GroundStyle style = []()
+    {
+        const char* v = std::getenv("COLONY_GROUND");
+#if RELIEF_WEB
+        if (!v)
+        {
+            int web = EM_ASM_INT({
+                return /[?&]ground=surface/.test(window.location.search) ? 1 : 0;
+            });
+            if (web) v = "surface";
+        }
+#endif
+        bool surface = v && std::strcmp(v, "surface") == 0;
+        TraceLog(LOG_INFO, "TERRAIN: ground: %s", surface ? "one surface" : "chain");
+        return surface ? GroundStyle::SURFACE : GroundStyle::CHAIN;
+    }();
+    return style;
+}
+
+bool ReliefActive()
+{
+    return GetDistrictStyle() == DistrictStyle::RELIEF || GetGroundStyle() == GroundStyle::SURFACE;
+}
+
 const char* DistrictStyleName()
 {
     return GetDistrictStyle() == DistrictStyle::RELIEF ? "real relief" : "supersampled";
@@ -252,14 +278,14 @@ void SetReliefSource(const char* dirOrUrl)
 
 void ReliefPrefetch(double latDeg, double lonDeg, double spanKm)
 {
-    if (GetDistrictStyle() != DistrictStyle::RELIEF) return;
+    if (!ReliefActive()) return;
     std::lock_guard<std::recursive_mutex> hold(g_lock);
     ForEachTile(ExtentOf(latDeg, lonDeg, spanKm), [](int r, int c) { Request(r, c); });
 }
 
 bool ReliefWindowSettled(double latDeg, double lonDeg, double spanKm)
 {
-    if (GetDistrictStyle() != DistrictStyle::RELIEF) return true;
+    if (!ReliefActive()) return true;
     std::lock_guard<std::recursive_mutex> hold(g_lock);
     bool settled = true;
     ForEachTile(ExtentOf(latDeg, lonDeg, spanKm), [&](int r, int c) {
@@ -273,7 +299,7 @@ bool ReliefWindowSettled(double latDeg, double lonDeg, double spanKm)
 
 bool ReliefWindowCovered(double latDeg, double lonDeg, double spanKm)
 {
-    if (GetDistrictStyle() != DistrictStyle::RELIEF) return false;
+    if (!ReliefActive()) return false;
     std::lock_guard<std::recursive_mutex> hold(g_lock);
     int want = 0, ready = 0;
     bool settled = true;
@@ -293,7 +319,7 @@ bool ReliefWindowM(double latDeg, double lonDeg, double spanKm, int res,
                    std::vector<float>* metres)
 {
     if (!metres || res < 8 || spanKm <= 0.0) return false;
-    if (GetDistrictStyle() != DistrictStyle::RELIEF) return false;
+    if (!ReliefActive()) return false;
     const LolaDem* dem = GetLunarDem();
     if (!dem || !dem->IsLoaded()) return false;
 

@@ -54,18 +54,22 @@ const [dir, target = 'lunar_map', mode = '', style = ''] = process.argv.slice(2)
 // synthesizer built 2x and averaged down. 'relief' asks for
 // ?district=relief, the district drawn from the moon's measured relief.
 const reliefDistrict = style === 'relief';
-const superDistrict = !reliefDistrict;
+// 'surface': ?ground=surface, every window drawn as a view of the one
+// surface (relief.h GroundStyle) -- on the GPU path both levels must be.
+const surfaceGround = style === 'surface';
+const superDistrict = !reliefDistrict && !surfaceGround;
 const game = target === 'colony_game';
 if (!dir || !['lunar_map', 'colony_game'].includes(target)
     || !fs.existsSync(path.join(dir, target + '.html'))) {
   console.error('usage: web_site_level_test.mjs <dir containing lunar_map.html '
-                + 'and/or colony_game.html> [lunar_map|colony_game] [gpu|cpu] [relief]');
+                + 'and/or colony_game.html> [lunar_map|colony_game] [gpu|cpu] [relief|surface]');
   process.exit(2);
 }
-const query = [mode === 'gpu' ? 'terrain=gpu' : '', reliefDistrict ? 'district=relief' : '']
+const query = [mode === 'gpu' ? 'terrain=gpu' : '', reliefDistrict ? 'district=relief' : '',
+               surfaceGround ? 'ground=surface' : '']
   .filter(Boolean).join('&');
 const page = target + '.html' + (query ? '?' + query : '');
-const label = target + (mode === 'gpu' ? ' (GPU path)' : '') + (reliefDistrict ? ' (district real relief)' : '');
+const label = target + (mode === 'gpu' ? ' (GPU path)' : '') + (reliefDistrict ? ' (district real relief)' : '') + (surfaceGround ? ' (one surface)' : '');
 
 // Playwright from wherever it is: a local install, or the global one.
 let chromium;
@@ -104,7 +108,7 @@ tab.on('pageerror', e => log.push('PAGEERROR ' + e.message));
 
 // What each page says when it builds a level's ground, and when it refuses.
 const built = game
-  ? /TERRAIN: ([\d.]+) km window at (\d+) px, (CPU|GPU), (regolith on|regolith OFF|real relief), (\d+) ms/
+  ? /TERRAIN: ([\d.]+) km window at (\d+) px, (CPU|GPU), (regolith on|regolith OFF|real relief|one surface on real relief|one surface on LOLA), (\d+) ms/
   : /CHAIN: ([\d.]+) km layer at (\d+) px .* built in (\d+) ms/;
 const refused = game ? /TERRAIN: [\d.]+ km window .* regolith OFF/ : /CHAIN: layer off/;
 const ready = game ? /TERRAIN: WAC loaded/ : /CHAIN: mosaic warmed/;
@@ -156,7 +160,11 @@ try {
   // Supersampled (the default), the GPU builds the district at twice the
   // size and averages it down. Asked for real relief, the district is built
   // first without it while the tiles arrive, then again with it.
-  if (game && superDistrict) {
+  if (game && surfaceGround) {
+    if (mode === 'gpu' && !/one surface/.test(district))
+      throw new Error('asked for the one surface, the district was not: ' + district);
+    console.log(`district: ${district.replace(/^.*TERRAIN: /, '')}`);
+  } else if (game && superDistrict) {
     if (mode === 'gpu') {
       const sup = /TERRAIN: ([\d.]+) km window at (\d+) px, GPU, regolith on, (\d+) ms, supersampled from (\d+) px/;
       const hit = await waitFor(sup, 120000, 'the district to be built supersampled', atGlobe);
@@ -186,7 +194,8 @@ try {
     failed = 'the site level never built its ground (no level under 100 km)';
   else if (game) {
     const [, span, res, by, , ms] = site.match(built);
-    console.log(`site level: ${span} km window at ${res} px on the ${by}, regolith on, ${ms} ms`);
+    const [, , , , what] = site.match(built);
+    console.log(`site level: ${span} km window at ${res} px on the ${by}, ${what}, ${ms} ms`);
     // On the GPU path the page must be on WebGL2 and build the site level
     // at the screen's width. On WebGL1 it came up at 512 px -- stretched
     // 3x, visibly blurred (2026-09-24) -- or built small on the CPU.
@@ -197,6 +206,8 @@ try {
         failed = `the site level was built on the ${by}, not the GPU`;
       else if (+res < 1024)
         failed = `the site level was built at ${res} px -- under 1024, it is drawn stretched and blurred`;
+      else if (surfaceGround && !/one surface/.test(site))
+        failed = 'asked for the one surface, the site level was not: ' + site;
     }
   } else {
     const [, span, res, ms] = site.match(built);

@@ -112,6 +112,20 @@ static ViewNotes NotesForView(int level, bool hasColony)
                 {"GAP",  "  (~1.3 km/px) has nothing left to resolve."},
             }};
     case 1:
+        if (GetGroundStyle() == GroundStyle::SURFACE)
+            return {
+                "DISTRICT", "200 km window, 25 km cursor - one surface",
+                {
+                    {"OK",   "One model of the ground (?ground=surface):"},
+                    {"OK",   "  measured relief + detail below it, one sun."},
+                    {"OK",   "  The site is this ground seen closer."},
+                    {"OK",   "The cursor is the next rung's window: it"},
+                    {"OK",   "  snaps to a 25 km grid; click descends."},
+                    {"OK",   "DRAG moves the window over the moon; the"},
+                    {"OK",   "  ground is rebuilt there on release."},
+                    {"GAP",  "The dive still stretches this picture and"},
+                    {"GAP",  "  swaps to the site's at the end (phase 2)."},
+                }};
         if (GetDistrictStyle() == DistrictStyle::SUPERSAMPLED)
             return {
                 "DISTRICT", "200 km window, 25 km cursor - supersampled",

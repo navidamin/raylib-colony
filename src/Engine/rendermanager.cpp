@@ -69,9 +69,25 @@ bool DistrictWindow(const RenderManager::TerrainKey& key)
     return key.spanTenths > 0 && key.spanTenths / 10.0 >= RELIEF_MIN_SPAN_KM;
 }
 
+// A window drawn as a view of the one surface (relief.h GroundStyle): the
+// district, the site and the Colony view alike, where the GPU can run it.
+bool SurfaceWindow(const RenderManager::TerrainKey& key)
+{
+    return key.spanTenths > 0 && GetGroundStyle() == GroundStyle::SURFACE
+        && SurfaceWindowAvailable();
+}
+
+// The extent a window's relief is read over: the surface reads half as
+// much again around the window (shadows, the edge's shading).
+double ReliefExtentKm(const RenderManager::TerrainKey& key)
+{
+    return key.spanTenths / 10.0 * (SurfaceWindow(key) ? 1.5 : 1.0);
+}
+
 // A window the district draws from real relief (relief.h).
 bool ReliefEligible(const RenderManager::TerrainKey& key)
 {
+    if (SurfaceWindow(key)) return true;
     return DistrictWindow(key) && GetDistrictStyle() == DistrictStyle::RELIEF;
 }
 
@@ -79,7 +95,8 @@ bool ReliefEligible(const RenderManager::TerrainKey& key)
 // twice its size and averaged down (TerrainGpuHalve).
 bool SupersampledWindow(const RenderManager::TerrainKey& key)
 {
-    return DistrictWindow(key) && GetDistrictStyle() == DistrictStyle::SUPERSAMPLED;
+    return DistrictWindow(key) && GetDistrictStyle() == DistrictStyle::SUPERSAMPLED
+        && !SurfaceWindow(key);
 }
 
 // The GPU resolution for a key: a window (spanTenths > 0) is drawn across
@@ -97,7 +114,7 @@ int GpuResFor(const RenderManager::TerrainKey& key)
 bool ReliefPendingAfterBuild(const RenderManager::TerrainKey& key, const LunarPoint& p)
 {
     return ReliefEligible(key)
-        && !ReliefWindowSettled(p.latDeg, p.lonDeg, key.spanTenths / 10.0);
+        && !ReliefWindowSettled(p.latDeg, p.lonDeg, ReliefExtentKm(key));
 }
 
 // One line per chain that enters the cache, however it got there: what
@@ -110,8 +127,11 @@ void LogTerrainBuilt(const RenderManager::TerrainKey& key, const LunarPoint& p,
 {
     const bool regolith = IsSubFloorEnabled() && (!gpu || TerrainGpuCanSubFloor());
     const bool relief = ReliefEligible(key)
-        && ReliefWindowCovered(p.latDeg, p.lonDeg, key.spanTenths / 10.0);
-    if (key.spanTenths > 0 && relief)
+        && ReliefWindowCovered(p.latDeg, p.lonDeg, ReliefExtentKm(key));
+    if (gpu && SurfaceWindow(key))
+        TraceLog(LOG_INFO, "TERRAIN: %.1f km window at %d px, GPU, one surface%s, %.0f ms",
+                 key.spanTenths / 10.0, res, relief ? " on real relief" : " on LOLA", ms);
+    else if (key.spanTenths > 0 && relief)
         TraceLog(LOG_INFO, "TERRAIN: %.1f km window at %d px, %s, real relief, %.0f ms",
                  key.spanTenths / 10.0, res, gpu ? "GPU" : "CPU", ms);
     else if (gpu && SupersampledWindow(key))
@@ -170,6 +190,10 @@ bool BuildChainGpu(const TerrainRequest& req, int res, TerrainGpuChain* chain)
         site.enabled = true;
         return GenerateTerrainChainGPU(req.point.latDeg, req.point.lonDeg, res, chain, &site);
     }
+    if (SurfaceWindow(req.key)
+        && GenerateSurfaceWindowGPU(req.point.latDeg, req.point.lonDeg,
+                                    req.key.spanTenths / 10.0, res, chain))
+        return true;
     TerrainChainSpans spans = TerrainChainSpansForWindow(req.key.spanTenths / 10.0);
     if (!GenerateTerrainChainGPU(req.point.latDeg, req.point.lonDeg, res, chain,
                                  nullptr, &spans))
@@ -956,7 +980,7 @@ void RenderManager::RequestTerrainAt(const LunarPoint& point, float spanKm)
     TerrainRequest req;
     req.key = MakeTerrainKey(point, spanKm);
     req.point = point;
-    if (ReliefEligible(req.key)) ReliefPrefetch(point.latDeg, point.lonDeg, spanKm);
+    if (ReliefEligible(req.key)) ReliefPrefetch(point.latDeg, point.lonDeg, ReliefExtentKm(req.key));
     if (FindTerrainSlot(req.key) >= 0) return;
     if (TerrainChainOnGpu())
     {
@@ -993,15 +1017,15 @@ void RenderManager::EnsureTerrainAt(const LunarPoint& point, float spanKm)
     int slot = FindTerrainSlot(req.key);
     if (ReliefEligible(req.key))
     {
-        ReliefPrefetch(point.latDeg, point.lonDeg, spanKm);
+        ReliefPrefetch(point.latDeg, point.lonDeg, ReliefExtentKm(req.key));
         // Built while its relief tiles were still on their way: now they
         // are in, build it again, this time from real relief -- unless
         // what arrived is too little of it, and the build stands.
         if (slot >= 0 && terrainCache[slot].reliefPending
-            && ReliefWindowSettled(point.latDeg, point.lonDeg, spanKm))
+            && ReliefWindowSettled(point.latDeg, point.lonDeg, ReliefExtentKm(req.key)))
         {
             terrainCache[slot].reliefPending = false;
-            if (ReliefWindowCovered(point.latDeg, point.lonDeg, spanKm))
+            if (ReliefWindowCovered(point.latDeg, point.lonDeg, ReliefExtentKm(req.key)))
             {
                 ReleaseTerrainEntry(terrainCache[slot]);
                 slot = -1;

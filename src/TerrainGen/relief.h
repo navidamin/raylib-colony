@@ -43,12 +43,27 @@ const double RELIEF_ALBEDO_BLUR_KM = 2.5;
 //     DISTRICT_SUPERSAMPLE times the size it is drawn and averaged down
 //     (on the GPU; the CPU path builds it at its budgeted size). Option 2 of
 //     the study, kept as a playtest beside the relief.
-// Every relief entry point below answers as if no tile existed unless the
-// style is RELIEF, so nothing else has to ask.
+// Every relief entry point below answers as if no tile existed unless
+// ReliefActive(), so nothing else has to ask.
 enum class DistrictStyle { RELIEF, SUPERSAMPLED };
 DistrictStyle GetDistrictStyle();
 const char* DistrictStyleName();          // "real relief" | "supersampled"
 const int DISTRICT_SUPERSAMPLE = 2;
+
+// What every window (district, site, Colony view) is drawn with, chosen
+// once: COLONY_GROUND=surface on the desktop, ?ground=surface in a browser.
+//   CHAIN (the default): the terrain chain, per window, as above.
+//   SURFACE: the one surface (phase 1 of the ladder overhaul,
+//     GenerateSurfaceWindowGPU): the measured relief plus synthetic detail
+//     below it, one sun, a function of place and scale only -- so the site
+//     is the district's own ground seen closer. GPU (GLSL 330 / ES 3.00)
+//     only; elsewhere the chain draws.
+enum class GroundStyle { CHAIN, SURFACE };
+GroundStyle GetGroundStyle();
+
+// The relief tiles are read: the district's relief style, or the one
+// surface, which stands on them at every scale.
+bool ReliefActive();
 
 // Where the tiles live. On the desktop a directory (default data/relief,
 // relative to the working directory); in the browser a URL prefix (default

@@ -517,7 +517,8 @@ void RenderManager::SurveyDrawWindowRung(const SiteSelectionController& ctl,
         double vLat = 0.0, vLon = 0.0;
         ctl.ViewCentreLatLon(&vLat, &vLon);
         double span = WindowTextureSpanKm(c->windowSpanKm);
-        if (span >= RELIEF_MIN_SPAN_KM) ReliefPrefetch(vLat, vLon, span);
+        if (GetGroundStyle() == GroundStyle::SURFACE) ReliefPrefetch(vLat, vLon, span * 1.5);
+        else if (span >= RELIEF_MIN_SPAN_KM) ReliefPrefetch(vLat, vLon, span);
     }
     SurveyDrawGround(*c, vp, ctl.ZoomK(), w, h);
     if (c->windowSpanKm >= 25.0) FeatureArcsInWindow(*c, vp, w, h, SurveyCursorRect(*c, vp));

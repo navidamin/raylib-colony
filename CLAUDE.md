@@ -424,7 +424,21 @@ is built again when they do (`reliefPending`). The log line says
 `real relief`, and the browser test requires it in that mode. Design and
 the lighting decision: `docs/design/site-selection/level2-relief.md`.
 One switch, `GetDistrictStyle()` (`relief.h`); every relief entry point
-answers "no tiles" unless it is RELIEF.
+answers "no tiles" unless `ReliefActive()`.
+
+**The one surface** (ladder overhaul phase 1, a playtest:
+`?ground=surface` / `COLONY_GROUND=surface`, `GetGroundStyle()`) draws
+every window — district, site, Colony view — from one model of the
+ground instead of a chain per window: the measured relief (LOLA + the
+Kaguya tiles) cubic between samples, synthetic relief and craters below
+what was measured (each wavelength fading in as it grows past a few
+pixels), the mosaic's albedo blurred of its own light, one sun
+(`GenerateSurfaceWindowGPU`, `FS_SURFACE` in `terrain_gpu.cpp`). Its
+lattices are the Moon's, so the site is the district's own ground seen
+closer. GPU with GLSL 330 / ES 3.00 only; elsewhere the chain draws.
+The log says `one surface on real relief|LOLA`. Prototype and numbers:
+`tools/onesurface/` (`one_surface`); plan: ROADMAP_IMMINENT.md, "The
+Ladder Overhaul".
 
 **Real coordinates.** Everything is a real lat/lon: a click on the
 globe is inverted by `OrbitalPickToLatLon`, and the chain is built for

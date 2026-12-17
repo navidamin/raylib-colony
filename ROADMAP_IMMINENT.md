@@ -105,8 +105,20 @@ phase numbers (not the project's):
 - Found: the relief tiles' JPEG blocks show at the site's enlargement
   (deblock or store losslessly); the synthetic layer is a stand-in for the
   game's own regolith, which phase 1 proper ports.
-- Next: phase 1 proper -- tiles in the game, the regolith ported, then
-  phase 2's flights over them.
+
+### Phase 1: The One Surface in the Game ✅ COMPLETE (as a playtest)
+
+- `/ladder/?ground=surface` draws every window (district, site, Colony
+  view) as a view of the one surface (`GenerateSurfaceWindowGPU`): the
+  site is the district's ground seen closer. Browser check runs it; the CPU
+  path and WebGL1 fall back to the chain.
+- Measured in a browser (SwiftShader, 1656x960): district 1.1 s, site
+  0.17 s, data preparation included.
+- Open: relief holes (a missing DTM) read as smooth rectangles -- the
+  builder should record coverage so the surface synthesizes the missing
+  band there; the relief tiles' JPEG blocks; the synthetic layer is still
+  the prototype's (port the game's regolith); the dive still stretches the
+  district and swaps (phase 2).
 
 ## Recent Completions (2026-09-24)
 

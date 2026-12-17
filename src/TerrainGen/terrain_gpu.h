@@ -130,6 +130,18 @@ void UnloadTerrainGpuChain(TerrainGpuChain* chain);
 // state put back, like the rest of this file.
 bool TerrainGpuHalve(TerrainGpuChain* chain);
 
+// The one surface (relief.h GroundStyle::SURFACE): a window drawn from one
+// model of the ground -- the measured relief, synthetic detail below it,
+// one sun -- a function of place and scale only, so the site is the
+// district's ground seen closer. One res x res level in out->color[0],
+// north up, as a window chain's. spanKm is the window's width (it is
+// square in km). False where it cannot run: no GPU path, WebGL1 (its
+// hash needs uint), or the shader failed -- the caller draws the chain.
+// usedRelief says whether the relief tiles covered it (else LOLA alone).
+bool SurfaceWindowAvailable();
+bool GenerateSurfaceWindowGPU(double latDeg, double lonDeg, double spanKm, int res,
+                              TerrainGpuChain* out, bool* usedRelief = nullptr);
+
 // The chain's two unlit fields on the GPU -- the same contract as
 // GenerateTerrainFields (terrain_synthesis.h), and the same fields, from
 // the shader passes instead of the CPU. Needs a live GL context and the

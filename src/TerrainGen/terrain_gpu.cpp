@@ -36,6 +36,8 @@
 
 #include "terrain_gpu.h"
 #include "relief.h"
+#include "lola_dem.h"
+#include "lunar_dem_shared.h"
 #include "rlgl.h"
 
 #include <algorithm>
@@ -2071,6 +2073,520 @@ bool GenerateTerrainFieldsGPU(double latDeg, double lonDeg, int res,
     // the scale at which the chain's own hillshade treats this field as
     // terrain. See GenerateTerrainFields.
     out->heightScaleM = 110.0f * (float)(spanKm * 1000.0 / res);
+    return true;
+}
+
+// ---------------------------------------------------------------------------
+// The one surface (phase 1 of the ladder overhaul; relief.h GroundStyle)
+// ---------------------------------------------------------------------------
+//
+// A window drawn from ONE model of the ground, a function of place and
+// scale only, instead of a chain built for the window: so the site is the
+// district's own ground seen closer, not a second synthesis of it.
+//
+//   height  the measured relief (relief.h: LOLA + Kaguya stereo, 237 m),
+//           cubic between samples, plus what was not measured: fractal
+//           relief scaled by how rough the measured ground nearby is, and
+//           a crater population from 400 m down. Each wavelength fades in
+//           between four and two pixels, so detail arrives with the zoom.
+//   albedo  the mosaic blurred 2.5 km (its photographed light removed),
+//           with a fine mottle and the halos of fresh craters.
+//   light   the chain's sun (north-west, 35 deg): lunar-Lambert relative
+//           to flat ground, cast shadows marched along the sun, relief
+//           drawn 1.6x steep.
+//
+// Every lattice is the Moon's: anchored to x = lon * K * cos(lat),
+// y = lat * K (km), its origin at the window's centre computed here in
+// double, so a float in the shader only holds an offset in view.
+// Prototype and numbers: tools/onesurface/README.md.
+
+namespace
+{
+
+const char* FS_SURFACE = R"GLSL(
+uniform sampler2D uHD;       // measured height, packed 16-bit R:G, row 0 north
+uniform vec2 uHDSize;
+uniform float uHMean, uHScale;
+uniform sampler2D uAlb;      // albedo, row 0 north, bilinear
+uniform sampler2D uRough;    // roughness, metres / 255
+uniform float uDataOver;     // data extent / window span
+uniform float uSpan;         // window, km (square)
+uniform vec2 uLatLonC;       // window centre, degrees
+uniform vec2 uLatLonSpan;    // window, degrees
+uniform vec3 uSun;           // x east, y north, z up
+uniform vec2 uNoiseO[14];
+uniform vec2 uCratO[9];
+uniform vec2 uMottO[8];
+
+const float KMDEG = 30.32268;
+const float D2R = 0.017453292519943295;
+
+uvec2 pcg2d(uvec2 v)
+{
+    v = v * 1664525u + 1013904223u;
+    v.x += v.y * 1664525u; v.y += v.x * 1664525u;
+    v = v ^ (v >> 16u);
+    v.x += v.y * 1664525u; v.y += v.x * 1664525u;
+    v = v ^ (v >> 16u);
+    return v;
+}
+vec4 rnd4(ivec2 c, uint salt)
+{
+    uvec2 a = pcg2d(uvec2(c & 4095) + uvec2(salt * 7919u, salt * 104729u));
+    uvec2 b = pcg2d(a ^ uvec2(0x9E3779B9u, 0x85EBCA6Bu));
+    return vec4(a, b) * (1.0 / 4294967295.0);
+}
+float gnoise(vec2 q, uint salt)
+{
+    vec2 fl = floor(q);
+    ivec2 i = ivec2(fl);
+    vec2 f = q - fl;
+    vec2 u = f * f * f * (f * (f * 6.0 - 15.0) + 10.0);
+    float a = dot(rnd4(i, salt).xy * 2.0 - 1.0, f);
+    float b = dot(rnd4(i + ivec2(1, 0), salt).xy * 2.0 - 1.0, f - vec2(1.0, 0.0));
+    float c = dot(rnd4(i + ivec2(0, 1), salt).xy * 2.0 - 1.0, f - vec2(0.0, 1.0));
+    float d = dot(rnd4(i + ivec2(1, 1), salt).xy * 2.0 - 1.0, f - vec2(1.0, 1.0));
+    return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
+}
+
+// The world's km from the window's centre to a point of the window
+// (wf: 0..1 across, row 0 north).
+vec2 WorldOffset(vec2 wf)
+{
+    float dLat = (0.5 - wf.y) * uLatLonSpan.x;
+    float dLon = (wf.x - 0.5) * uLatLonSpan.y;
+    float lat = uLatLonC.x + dLat;
+    float dx = dLon * cos(lat * D2R)
+             - 2.0 * uLatLonC.y * sin((lat + uLatLonC.x) * 0.5 * D2R) * sin(dLat * 0.5 * D2R);
+    return vec2(dx, dLat) * KMDEG;
+}
+
+float HDtexel(ivec2 t)
+{
+    t = clamp(t, ivec2(0), ivec2(uHDSize) - 1);
+    vec4 c = texelFetch(uHD, t, 0);
+    float v = (floor(c.r * 255.0 + 0.5) * 256.0 + floor(c.g * 255.0 + 0.5)) / 65535.0;
+    return uHMean + (v - 0.5) * 2.0 * uHScale;
+}
+vec2 DataPx(vec2 wf) { return (0.5 + (wf - 0.5) / uDataOver) * uHDSize - 0.5; }
+float Hdata(vec2 wf)
+{
+    vec2 p = DataPx(wf);
+    vec2 fl = floor(p);
+    ivec2 i = ivec2(fl);
+    vec2 t = p - fl;
+    return mix(mix(HDtexel(i), HDtexel(i + ivec2(1, 0)), t.x),
+               mix(HDtexel(i + ivec2(0, 1)), HDtexel(i + ivec2(1, 1)), t.x), t.y);
+}
+
+// Simple craters from 400 m down, a power law; most old and soft, about one
+// in sixteen fresh, deep and haloed (more read as a pepper of black dots at
+// the site's 35 m a pixel). Height (m) and albedo factor.
+vec2 Craters(vec2 w, float fp)
+{
+    float h = 0.0, a = 1.0;
+    float cell = 0.6;
+    for (int j = 0; j < 9; j++)
+    {
+        if (0.9 * cell < 3.0 * fp) break;
+        vec2 q = uCratO[j] + w / cell;
+        vec2 fl = floor(q);
+        ivec2 ci = ivec2(fl);
+        for (int dy = -1; dy <= 1; dy++)
+        for (int dx = -1; dx <= 1; dx++)
+        {
+            ivec2 cc = ci + ivec2(dx, dy);
+            vec4 r = rnd4(cc, uint(100 + j));
+            if (r.x > 0.34) continue;
+            float R = cell * mix(0.1, 0.45, r.w * r.w);
+            float wD = smoothstep(3.0 * fp, 8.0 * fp, 2.0 * R);
+            if (wD <= 0.0) continue;
+            float d = length(q - (fl + vec2(dx, dy) + r.yz)) * cell / R;
+            if (d > 2.6) continue;
+            float age = fract(r.x * 37.0);
+            bool fresh = age > 0.94;
+            float depth = (fresh ? 0.16 : mix(0.03, 0.1, age / 0.94)) * 2.0 * R * 1000.0;
+            float rim = depth * (fresh ? 0.22 : 0.12);
+            float hc;
+            if (d < 1.0)
+            {
+                float bowl = fresh ? d * d : smoothstep(0.0, 1.0, d);
+                hc = depth * (bowl - 1.0) + rim * d * d * d * d;
+            }
+            else
+            {
+                float k = (d - 1.0) / (fresh ? 0.35 : 0.6);
+                hc = rim * exp(-k * k);
+            }
+            h += wD * hc;
+            if (fresh) a *= 1.0 + 0.08 * wD * exp(-((d - 1.2) * (d - 1.2)) / 0.8);
+        }
+        cell *= 0.5;
+    }
+    return vec2(h, a);
+}
+
+float H(vec2 wf, float fp)
+{
+    float h = Hdata(wf);
+    vec2 w = WorldOffset(wf);
+    float rough = TEX(uRough, 0.5 + (wf - 0.5) / uDataOver).r * 255.0;
+    float lam = 0.48, amp = 0.35 * rough;
+    for (int k = 0; k < 14; k++)
+    {
+        float wt = smoothstep(2.0 * fp, 4.0 * fp, lam);
+        if (wt <= 0.0) break;
+        h += amp * wt * (k == 0 ? 0.5 : 1.0) * gnoise(uNoiseO[k] + w / lam, uint(k + 1));
+        lam *= 0.5;
+        amp *= 0.56;
+    }
+    return h + Craters(w, fp).x;
+}
+
+void main()
+{
+    vec2 pix = fragTexCoord * uRes;
+    vec2 wf = pix / uRes;
+    float fp = uSpan / uRes;                    // km per pixel
+    float e = 1.0 / uRes;                       // one pixel, as a fraction
+    const float EXAG = 1.6;
+
+    float h0 = H(wf, fp);
+    float hx = H(wf + vec2(e, 0.0), fp);
+    float hy = H(wf - vec2(0.0, e), fp);        // north is up the rows
+    vec3 n = normalize(vec3(-EXAG * (hx - h0) / (fp * 1000.0),
+                            -EXAG * (hy - h0) / (fp * 1000.0), 1.0));
+
+    vec2 s2 = normalize(uSun.xy);
+    float tanE = uSun.z / length(uSun.xy);
+    float occ = 0.0;
+    float t = 1.5 * fp;
+    for (int i = 0; i < 26; i++)
+    {
+        if (t > 60.0) break;
+        vec2 at = wf + vec2(s2.x, -s2.y) * (t / uSpan);
+        if (abs(at.x - 0.5) > 0.5 * uDataOver || abs(at.y - 0.5) > 0.5 * uDataOver) break;
+        float cone = max(fp, t * 0.06);
+        float hs = H(at, cone);
+        occ = max(occ, (hs - (h0 + t * 1000.0 * tanE / EXAG)) / (t * 1000.0 * 0.06 + 1.0));
+        t *= 1.32;
+    }
+    float lit = 1.0 - smoothstep(0.0, 1.0, occ);
+
+    float mu0 = max(dot(n, uSun), 0.0) * lit;
+    float flat0 = uSun.z;
+    float shade = (mu0 / (mu0 + 1.0)) / (flat0 / (flat0 + 1.0));
+
+    vec2 w = WorldOffset(wf);
+    float alb = TEX(uAlb, 0.5 + (wf - 0.5) / uDataOver).r;
+    float m = 0.0, lam = 2.0, a = 0.05;
+    for (int k = 0; k < 8; k++)
+    {
+        float wt = smoothstep(2.0 * fp, 4.0 * fp, lam);
+        if (wt <= 0.0) break;
+        m += a * wt * gnoise(uMottO[k] + w / lam, uint(40 + k));
+        lam *= 0.5;
+        a *= 0.8;
+    }
+    alb *= (1.0 + m) * Craters(w, fp).y;
+    float v = clamp(alb * shade * 0.84 + 0.02, 0.0, 1.0);
+    v = mix(v, v * v * (3.0 - 2.0 * v), 0.35);
+    OUT = vec4(clamp(v * vec3(1.0, 0.975, 0.94), 0.0, 1.0), 1.0);
+}
+)GLSL";
+
+Shader g_surfaceSh = {};
+bool g_surfaceTried = false;
+
+// Box blur, separable, three passes (about a Gaussian), edges clamped.
+void BoxBlur3(std::vector<float>& f, int w, int h, int r)
+{
+    if (r < 1) return;
+    std::vector<float> tmp(f.size());
+    for (int pass = 0; pass < 3; pass++)
+    {
+        for (int y = 0; y < h; y++)
+        {
+            const float* row = f.data() + (size_t)y * w;
+            double acc = 0.0;
+            for (int x = -r; x <= r; x++) acc += row[std::clamp(x, 0, w - 1)];
+            for (int x = 0; x < w; x++)
+            {
+                tmp[(size_t)y * w + x] = (float)(acc / (2 * r + 1));
+                acc += row[std::min(x + r + 1, w - 1)] - row[std::max(x - r, 0)];
+            }
+        }
+        for (int x = 0; x < w; x++)
+        {
+            double acc = 0.0;
+            for (int y = -r; y <= r; y++) acc += tmp[(size_t)std::clamp(y, 0, h - 1) * w + x];
+            for (int y = 0; y < h; y++)
+            {
+                f[(size_t)y * w + x] = (float)(acc / (2 * r + 1));
+                acc += tmp[(size_t)std::min(y + r + 1, h - 1) * w + x]
+                     - tmp[(size_t)std::max(y - r, 0) * w + x];
+            }
+        }
+    }
+}
+
+// A square grid resampled to another size with a cubic B-spline, on
+// coefficients half-way to interpolating (the full prefilter brings up the
+// relief tiles' 8 px JPEG blocks; none blurs the relief a sample).
+std::vector<float> SplineResample(const std::vector<float>& m, int n, int out)
+{
+    std::vector<float> c = m;
+    const double z = std::sqrt(3.0) - 2.0;
+    auto line = [&](float* p, int len, int stride)
+    {
+        std::vector<double> v(len);
+        for (int k = 0; k < len; k++) v[k] = p[(size_t)k * stride];
+        double zk = z, sum = v[0];
+        for (int k = 1; k < std::min(len, 24); k++) { sum += zk * v[k]; zk *= z; }
+        v[0] = sum;
+        for (int k = 1; k < len; k++) v[k] += z * v[k - 1];
+        v[len - 1] = (z / (z * z - 1.0)) * (v[len - 1] + z * v[len - 2]);
+        for (int k = len - 2; k >= 0; k--) v[k] = z * (v[k + 1] - v[k]);
+        for (int k = 0; k < len; k++) p[(size_t)k * stride] = (float)(0.5 * (6.0 * v[k] + p[(size_t)k * stride]));
+    };
+    for (int y = 0; y < n; y++) line(c.data() + (size_t)y * n, n, 1);
+    for (int x = 0; x < n; x++) line(c.data() + x, n, n);
+
+    auto weights = [](double f, double w[4])
+    {
+        double g = 1.0 - f;
+        w[0] = g * g * g / 6.0;
+        w[1] = (4.0 - 6.0 * f * f + 3.0 * f * f * f) / 6.0;
+        w[2] = (1.0 + 3.0 * f + 3.0 * f * f - 3.0 * f * f * f) / 6.0;
+        w[3] = f * f * f / 6.0;
+    };
+    // Rows first (n x out), then columns (out x out).
+    std::vector<float> rows((size_t)n * out), res((size_t)out * out);
+    std::vector<int> i0(out);
+    std::vector<double> ws((size_t)out * 4);
+    for (int x = 0; x < out; x++)
+    {
+        double s = (x + 0.5) * n / out - 0.5;
+        int i = (int)std::floor(s);
+        i0[x] = i;
+        weights(s - i, &ws[(size_t)x * 4]);
+    }
+    for (int y = 0; y < n; y++)
+    {
+        const float* src = c.data() + (size_t)y * n;
+        for (int x = 0; x < out; x++)
+        {
+            double acc = 0.0;
+            for (int k = 0; k < 4; k++) acc += ws[(size_t)x * 4 + k] * src[std::clamp(i0[x] - 1 + k, 0, n - 1)];
+            rows[(size_t)y * out + x] = (float)acc;
+        }
+    }
+    for (int y = 0; y < out; y++)
+    {
+        for (int x = 0; x < out; x++)
+        {
+            double acc = 0.0;
+            for (int k = 0; k < 4; k++)
+                acc += ws[(size_t)y * 4 + k] * rows[(size_t)std::clamp(i0[y] - 1 + k, 0, n - 1) * out + x];
+            res[(size_t)y * out + x] = (float)acc;
+        }
+    }
+    return res;
+}
+
+// The measured height over a square extent, n x n, row 0 north: the relief
+// tiles where they cover it, else LOLA alone.
+bool MeasuredHeights(double lat, double lon, double extentKm, int n, std::vector<float>* m,
+                     bool* relief)
+{
+    *relief = ReliefWindowM(lat, lon, extentKm, n, m);
+    if (*relief) return true;
+    const LolaDem* dem = GetLunarDem();
+    if (!dem || !dem->IsLoaded()) return false;
+    m->resize((size_t)n * n);
+    double latSpan = extentKm / 30.32268;
+    double lonSpan = latSpan / std::max(0.2, std::cos(lat * DEG2RAD));
+    for (int y = 0; y < n; y++)
+        for (int x = 0; x < n; x++)
+            (*m)[(size_t)y * n + x] = dem->GlobalBilinearM(lat + latSpan * 0.5 - (y + 0.5) * latSpan / n,
+                                                         lon - lonSpan * 0.5 + (x + 0.5) * lonSpan / n);
+    return true;
+}
+
+Texture2D UploadGrey(const std::vector<float>& v, int n, float scale, bool bilinear)
+{
+    Image img = GenImageColor(n, n, BLACK);
+    ImageFormat(&img, PIXELFORMAT_UNCOMPRESSED_GRAYSCALE);
+    unsigned char* p = (unsigned char*)img.data;
+    for (size_t i = 0; i < v.size(); i++) p[i] = (unsigned char)std::clamp(v[i] * scale, 0.0f, 255.0f);
+    Texture2D t = LoadTextureFromImage(img);
+    UnloadImage(img);
+    SetTextureFilter(t, bilinear ? TEXTURE_FILTER_BILINEAR : TEXTURE_FILTER_POINT);
+    SetTextureWrap(t, TEXTURE_WRAP_CLAMP);
+    return t;
+}
+
+} // namespace
+
+bool SurfaceWindowAvailable()
+{
+    return GetTerrainPath() == TERRAIN_PATH_GPU && Dialect() != DIALECT_100;
+}
+
+bool GenerateSurfaceWindowGPU(double latDeg, double lonDeg, double spanKm, int res,
+                              TerrainGpuChain* out, bool* usedRelief)
+{
+    if (!out || res < 64 || spanKm <= 0.0 || !InitGpu() || Dialect() == DIALECT_100) return false;
+    if (!g_surfaceTried)
+    {
+        g_surfaceTried = true;
+        const char* parts[] = { COMMON, FS_SURFACE };
+        g_surfaceSh = Build(parts, 2);
+        if (!ShaderOk(g_surfaceSh))
+            TraceLog(LOG_WARNING, "TERRAIN: the one-surface shader did not build; windows use the chain");
+    }
+    if (!ShaderOk(g_surfaceSh)) return false;
+    double t0 = GetTime();
+
+    // The data cover the window and half as much again, so shadows cast
+    // from outside it and the shading at its edge are honest.
+    const double OVER = 1.5;
+    double extentKm = spanKm * OVER;
+    int native = std::clamp((int)std::ceil(extentKm / 0.237), 64, 4096);
+    int dataN = std::clamp((int)(res * OVER), 256, 2048);
+    std::vector<float> m;
+    bool relief = false;
+    int fetchN = std::min(native, dataN);
+    if (!MeasuredHeights(latDeg, lonDeg, extentKm, fetchN, &m, &relief)) return false;
+    if (!relief)
+    {
+        // LOLA alone resolves 1.9 km; fetch it at that and let the spline
+        // carry it, rather than bilinear facets at the window's size.
+        fetchN = std::clamp((int)std::ceil(extentKm / 1.9), 32, 2048);
+        MeasuredHeights(latDeg, lonDeg, extentKm, fetchN, &m, &relief);
+    }
+    if (usedRelief) *usedRelief = relief;
+
+    // Roughness: the measured relief's RMS above ~1.7 km, over ~3 km.
+    std::vector<float> rough;
+    {
+        double px = extentKm / fetchN;
+        std::vector<float> lo = m;
+        BoxBlur3(lo, fetchN, fetchN, std::max(1, (int)std::lround(0.85 / px)));
+        rough.resize(m.size());
+        for (size_t i = 0; i < m.size(); i++) rough[i] = (m[i] - lo[i]) * (m[i] - lo[i]);
+        BoxBlur3(rough, fetchN, fetchN, std::max(1, (int)std::lround(1.0 / px)));
+        for (float& r : rough) r = std::sqrt(r);
+    }
+
+    std::vector<float> h = (dataN > fetchN) ? SplineResample(m, fetchN, dataN) : m;
+    int hn = (dataN > fetchN) ? dataN : fetchN;
+    double mean = 0.0, dev = 1.0;
+    for (float v : h) mean += v;
+    mean /= (double)h.size();
+    for (float v : h) dev = std::max(dev, std::fabs(v - mean));
+    dev *= 1.05;
+    Image hp = GenImageColor(hn, hn, BLACK);
+    unsigned char* hb = (unsigned char*)hp.data;
+    for (size_t i = 0; i < h.size(); i++)
+    {
+        double q = std::floor(std::clamp((h[i] - mean) / dev * 0.5 + 0.5, 0.0, 1.0) * 65535.0 + 0.5);
+        hb[i * 4 + 0] = (unsigned char)(q / 256.0);
+        hb[i * 4 + 1] = (unsigned char)std::fmod(q, 256.0);
+        hb[i * 4 + 2] = 0;
+        hb[i * 4 + 3] = 255;
+    }
+    Texture2D hdTex = LoadTextureFromImage(hp);
+    UnloadImage(hp);
+    SetTextureFilter(hdTex, TEXTURE_FILTER_POINT);
+    SetTextureWrap(hdTex, TEXTURE_WRAP_CLAMP);
+    Texture2D roughTex = UploadGrey(rough, fetchN, 1.0f, true);
+
+    // Albedo: the mosaic over the data extent, blurred until the light it
+    // was photographed under is gone.
+    Texture2D albTex = {};
+    {
+        const unsigned char* wac = nullptr;
+        int ww = 0, wh = 0;
+        int an = 1024;
+        std::vector<float> alb((size_t)an * an, 0.45f);
+        if (TerrainWacGrey(&wac, &ww, &wh))
+        {
+            double latSpan = extentKm / 30.32268;
+            double lonSpan = latSpan / std::max(0.2, std::cos(latDeg * DEG2RAD));
+            for (int y = 0; y < an; y++)
+            {
+                double lat = latDeg + latSpan * 0.5 - (y + 0.5) * latSpan / an;
+                double fy = (90.0 - lat) / 180.0 * wh - 0.5;
+                int y0 = (int)std::floor(fy);
+                double ty = fy - y0;
+                for (int x = 0; x < an; x++)
+                {
+                    double lon = lonDeg - lonSpan * 0.5 + (x + 0.5) * lonSpan / an;
+                    double fx = (lon + 180.0) / 360.0 * ww - 0.5;
+                    int x0 = (int)std::floor(fx);
+                    double tx = fx - x0;
+                    auto at = [&](int xx, int yy) {
+                        xx = ((xx % ww) + ww) % ww;
+                        yy = std::clamp(yy, 0, wh - 1);
+                        return wac[(size_t)yy * ww + xx] / 255.0;
+                    };
+                    alb[(size_t)y * an + x] = (float)((at(x0, y0) * (1 - tx) + at(x0 + 1, y0) * tx) * (1 - ty)
+                                                    + (at(x0, y0 + 1) * (1 - tx) + at(x0 + 1, y0 + 1) * tx) * ty);
+                }
+            }
+            BoxBlur3(alb, an, an, std::max(1, (int)std::lround(1.4 / (extentKm / an))));
+        }
+        albTex = UploadGrey(alb, an, 255.0f, true);
+    }
+
+    // The lattices' origins at the window's centre, in the Moon's km.
+    const double K = 30.32268;
+    double xc = lonDeg * K * std::cos(latDeg * DEG2RAD), yc = latDeg * K;
+    auto origin = [&](double size, float* o)
+    {
+        double ox = xc / size, oy = yc / size;
+        o[0] = (float)(ox - std::floor(ox / 4096.0) * 4096.0);
+        o[1] = (float)(oy - std::floor(oy / 4096.0) * 4096.0);
+    };
+    float noiseO[28], cratO[18], mottO[16];
+    { double s = 0.48; for (int k = 0; k < 14; k++, s *= 0.5) origin(s, noiseO + 2 * k); }
+    { double s = 0.6;  for (int j = 0; j < 9; j++, s *= 0.5) origin(s, cratO + 2 * j); }
+    { double s = 2.0;  for (int k = 0; k < 8; k++, s *= 0.5) origin(s, mottO + 2 * k); }
+
+    double latSpan = spanKm / 30.32268;
+    double lonSpan = latSpan / std::max(0.2, std::cos(latDeg * DEG2RAD));
+    double az = 315.0 * DEG2RAD, el = 35.0 * DEG2RAD;
+
+    SavedGl saved = SaveGl();
+    *out = TerrainGpuChain{};
+    out->levels = 1;
+    out->color[0] = MakeTarget(res, res, true);
+    Shader sh = g_surfaceSh;
+    Pass(sh, out->color[0], [&]() {
+        SetTex(sh, "uHD", hdTex);
+        SetV2(sh, "uHDSize", (float)hn, (float)hn);
+        SetF(sh, "uHMean", (float)mean);
+        SetF(sh, "uHScale", (float)dev);
+        SetTex(sh, "uAlb", albTex);
+        SetTex(sh, "uRough", roughTex);
+        SetF(sh, "uDataOver", (float)OVER);
+        SetF(sh, "uSpan", (float)spanKm);
+        SetV2(sh, "uLatLonC", (float)latDeg, (float)lonDeg);
+        SetV2(sh, "uLatLonSpan", (float)latSpan, (float)lonSpan);
+        SetV3(sh, "uSun", (float)(std::sin(az) * std::cos(el)), (float)(std::cos(az) * std::cos(el)),
+              (float)std::sin(el));
+        SetShaderValueV(sh, Loc(sh, "uNoiseO"), noiseO, SHADER_UNIFORM_VEC2, 14);
+        SetShaderValueV(sh, Loc(sh, "uCratO"), cratO, SHADER_UNIFORM_VEC2, 9);
+        SetShaderValueV(sh, Loc(sh, "uMottO"), mottO, SHADER_UNIFORM_VEC2, 8);
+    });
+    RestoreGl(saved);
+    UnloadTexture(hdTex);
+    UnloadTexture(roughTex);
+    UnloadTexture(albTex);
+    TraceLog(LOG_INFO, "TERRAIN: one surface at (%.3f, %.3f) %.1f km, %d px, %s, data %d px, %.0f ms",
+             latDeg, lonDeg, spanKm, res, relief ? "real relief" : "LOLA only", hn,
+             (GetTime() - t0) * 1000.0);
     return true;
 }
 
