@@ -445,7 +445,12 @@ holds its window against the mosaic and fails if it is upside down (CI
 runs it: it was, for its first day); `terrain_probe --surface KM` writes
 one window to a PNG. Round a window rung's picture lies a skirt of pieces
 of the same surface in the window's projection (`SurveyDrawSkirt`,
-`scaleLatDeg`), so a drag uncovers ground, not the globe. Prototype and numbers:
+`scaleLatDeg`), so a drag uncovers ground, not the globe. The globe's
+deepest zoom shows it too: once the globe is still, pieces of the surface
+for the view are built a frame at a time and fade into the globe by
+lat/lon (`LunarGlobeDetail`, `UpdateGlobeDetail`); the default style has
+no deep zoom, since the chain there read worse than the photograph.
+Prototype and numbers:
 `tools/onesurface/` (`one_surface`); plan: ROADMAP_IMMINENT.md, "The
 Ladder Overhaul".
 

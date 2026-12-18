@@ -141,10 +141,22 @@ phase numbers (not the project's):
   takes the whole 8192 (uploaded from the synthesizer's decode, no heap
   copy), mipmapped, with the level chosen in the shader (so the +-180 seam
   shows no line) and Catmull-Rom where it is magnified. No cost per frame;
-  WebGL1 keeps the quarter mosaic. Next, if the deepest zoom should show
-  more than the photograph: build the district's ground for the view once
-  the globe stops, and draw it in the globe by lat/lon -- one window build
-  per stop.
+  WebGL1 keeps the quarter mosaic.
+- Added 2026-12-18, the globe's deepest zoom (one surface only): once the
+  globe has been still 0.35 s past about x4 (a desktop screen), the one surface is built for
+  what is on screen, in pieces about a third of the view across (15 on a
+  landscape screen, one a frame), and fades into the globe by lat/lon
+  (`LunarGlobeDetail`, `uDetail` in `lunar_globe.cpp`; `UpdateGlobeDetail`
+  in `rendermanager_survey.cpp`). Turning stays free: a move drops the
+  build, and the shown picture turns with the globe until the next one
+  replaces it. Measured in a browser (SwiftShader): 596 ms of work over
+  5 s, longest frame 49 ms, against 1.0 s for one district build (each
+  piece's mosaic is sampled at 0.5 km, not a fixed 1024 px: 85 of a
+  piece's 100 ms went there). The default ground style gets none: built
+  with the chain, supersampled or with its regolith off, it read worse
+  than the photograph (stipple, the rilles lost). Open: the photograph
+  is lighter than the surface, so the edge a drag uncovers shows a step
+  until the rebuild.
 - Open: relief holes (a missing DTM) read as smooth rectangles -- the
   builder should record coverage so the surface synthesizes the missing
   band there; the relief tiles' JPEG blocks; the clasts, grit and mottle of

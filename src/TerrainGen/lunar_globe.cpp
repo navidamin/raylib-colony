@@ -37,6 +37,11 @@ uniform float uLimb;           // limb darkening
 uniform float uStars;          // starfield brightness
 uniform vec2  uTexSize;        // the mosaic, texels
 uniform float uLodBase;        // log2(mosaic texels per screen px), disc centre
+#ifdef GLSL3
+uniform sampler2D uDetail;     // the deep zoom's ground (LunarGlobeDetail)
+uniform float uDetailMix;      // 0: none
+uniform vec4  uDetailFrame;    // centre lat, lon (rad); radians to u, to v
+#endif
 
 float hash21(vec2 p)
 {
@@ -152,7 +157,25 @@ void main()
     // ball. pow() on a clamped value: zn is 0 exactly at the edge.
     float limb = mix(1.0, pow(max(zn, 0.0001), 0.42), uLimb);
 
-    vec3 col = vec3(g) * shade * limb;
+    vec3 base = vec3(g);
+#ifdef GLSL3
+    // The deep zoom's ground, where it lies: the same latitude and
+    // longitude, put through the window's own projection.
+    if (uDetailMix > 0.0)
+    {
+        float dLon = lon - uDetailFrame.y;
+        dLon -= 6.2831853 * floor((dLon + 3.14159265) / 6.2831853);
+        vec2 duv = vec2(0.5 + dLon * uDetailFrame.z, 0.5 - (lat - uDetailFrame.x) * uDetailFrame.w);
+        float edge = min(min(duv.x, 1.0 - duv.x), min(duv.y, 1.0 - duv.y));
+        if (edge > 0.0)
+        {
+            vec4 dt = textureLod(uDetail, duv, 0.0);
+            base = mix(base, dt.rgb, uDetailMix * dt.a * smoothstep(0.0, 0.03, edge));
+        }
+    }
+#endif
+
+    vec3 col = base * shade * limb;
     col *= vec3(0.985, 0.99, 1.0);               // the moon is faintly cool
 
     // One pixel of coverage at the limb, so the silhouette is smooth at
@@ -176,6 +199,7 @@ struct Globe
     int locAlbedo = -1, locResolution = -1, locCentre = -1, locRadius = -1;
     int locTurn = -1, locSunDir = -1, locSunMix = -1, locLimb = -1, locStars = -1;
     int locTexSize = -1, locLodBase = -1;
+    int locDetail = -1, locDetailMix = -1, locDetailFrame = -1;
 
     // Still until someone asks: a globe that drifts away from the
     // place a player just came back from loses it for them.
@@ -397,6 +421,9 @@ bool Init()
     g.locStars = GetShaderLocation(g.shader, "uStars");
     g.locTexSize = GetShaderLocation(g.shader, "uTexSize");
     g.locLodBase = GetShaderLocation(g.shader, "uLodBase");
+    g.locDetail = GetShaderLocation(g.shader, "uDetail");
+    g.locDetailMix = GetShaderLocation(g.shader, "uDetailMix");
+    g.locDetailFrame = GetShaderLocation(g.shader, "uDetailFrame");
 
     g.ok = true;
     return true;
@@ -406,12 +433,20 @@ bool Init()
 
 bool LunarGlobeReady() { return Init(); }
 
-void DrawLunarGlobe(int screenWidth, int screenHeight)
+void DrawLunarGlobe(int screenWidth, int screenHeight, const LunarGlobeDetail* detail)
 {
-    DrawLunarGlobeView(GetOrbitalCamera(), screenWidth, screenHeight);
+    DrawLunarGlobeView(GetOrbitalCamera(), screenWidth, screenHeight, detail);
 }
 
-void DrawLunarGlobeView(const OrbitalCamera& cam, int screenWidth, int screenHeight)
+double LunarGlobeTexelKm()
+{
+    const double circumferenceKm = 2.0 * PI * 1737.4;
+    int width = (Init() && g.albedo.width > 0) ? g.albedo.width : 8192;
+    return circumferenceKm / width;
+}
+
+void DrawLunarGlobeView(const OrbitalCamera& cam, int screenWidth, int screenHeight,
+                        const LunarGlobeDetail* detail)
 {
     if (!Init()) return;
 
@@ -453,6 +488,21 @@ void DrawLunarGlobeView(const OrbitalCamera& cam, int screenWidth, int screenHei
     if (g.locStars >= 0) SetShaderValue(g.shader, g.locStars, &g.stars, SHADER_UNIFORM_FLOAT);
     if (g.locTexSize >= 0) SetShaderValue(g.shader, g.locTexSize, texSize, SHADER_UNIFORM_VEC2);
     if (g.locLodBase >= 0) SetShaderValue(g.shader, g.locLodBase, &lodBase, SHADER_UNIFORM_FLOAT);
+    float detailMix = 0.0f;
+    if (detail && detail->texture.id != 0 && detail->mix > 0.0f
+        && detail->widthKm > 0.0 && detail->heightKm > 0.0 && g.locDetailMix >= 0)
+    {
+        // Radians of latitude to v, of longitude to u: R / extent, the
+        // longitude's scaled by the window's cos(scale latitude).
+        const double radiusKm = 1737.4;
+        float frame[4] = { (float)(detail->latDeg * DEG2RAD), (float)(detail->lonDeg * DEG2RAD),
+                           (float)(radiusKm * std::cos(detail->scaleLatDeg * DEG2RAD) / detail->widthKm),
+                           (float)(radiusKm / detail->heightKm) };
+        detailMix = std::clamp(detail->mix, 0.0f, 1.0f);
+        SetShaderValueTexture(g.shader, g.locDetail, detail->texture);
+        SetShaderValue(g.shader, g.locDetailFrame, frame, SHADER_UNIFORM_VEC4);
+    }
+    if (g.locDetailMix >= 0) SetShaderValue(g.shader, g.locDetailMix, &detailMix, SHADER_UNIFORM_FLOAT);
 
     // Through a 1x1 texture, not DrawRectangle: a plain rectangle is
     // textured from a few texels of the font atlas, so fragTexCoord

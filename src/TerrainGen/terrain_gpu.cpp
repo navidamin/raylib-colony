@@ -2588,7 +2588,9 @@ bool GenerateSurfaceWindowGPU(double latDeg, double lonDeg, double spanKm, int r
     {
         const unsigned char* wac = nullptr;
         int ww = 0, wh = 0;
-        int an = 1024;
+        // Half a kilometre a sample is ample for a field blurred 1.4 km;
+        // a window wider than 512 km keeps 1024, a site 256.
+        int an = std::clamp((int)std::ceil(extentKm / 0.5), 256, 1024);
         std::vector<float> alb((size_t)an * an, 0.45f);
         if (TerrainWacGrey(&wac, &ww, &wh))
         {

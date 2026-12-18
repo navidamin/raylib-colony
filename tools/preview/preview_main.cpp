@@ -609,6 +609,9 @@ static int RenderGameView(const PreviewOptions& options)
         // the GL context is alive; destructing after CloseWindow() segfaults.
         RenderManager renderManager(options.width, options.height);
         renderManager.LoadFonts();
+        // One frame is drawn: the globe's deep zoom cannot wait for the
+        // globe to be still.
+        renderManager.SetGlobeDetailImmediate(true);
 
         TimeManager timeManager;
         InputManager inputManager;

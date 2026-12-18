@@ -28,15 +28,36 @@
 // caller should fall back to the baked disc texture.
 bool LunarGlobeReady();
 
+// A picture of the ground laid into the globe where it lies -- the deep
+// zoom's ground (RenderManager::SurveyGlobeDetail): an image in latitude
+// and longitude about (latDeg, lonDeg), widthKm x heightKm, its longitude
+// scaled by cos(scaleLatDeg) -- the window chains' own projection -- with
+// north at v = 0, as they draw. Mixed over the mosaic by `mix` times its
+// alpha, faded out over its last few per cent at the edges. Needs GLSL 330
+// or ES 3.00; ignored on ES 1.00. The caller owns the texture.
+struct LunarGlobeDetail
+{
+    Texture2D texture = {};
+    double latDeg = 0.0, lonDeg = 0.0;
+    double widthKm = 0.0, heightKm = 0.0;
+    double scaleLatDeg = 0.0;
+    float mix = 0.0f;
+};
+
 // Draw the globe filling the given viewport, centred. Pure 2D: no depth
 // buffer, no camera mode, nothing to restore -- HUD drawn afterwards
-// simply lands on top.
-void DrawLunarGlobe(int screenWidth, int screenHeight);
+// simply lands on top. With a detail, that picture where it lies.
+void DrawLunarGlobe(int screenWidth, int screenHeight,
+                    const LunarGlobeDetail* detail = nullptr);
 
 // The same, through a given camera rather than the orbital one, and at any
 // zoom -- the orbital camera stops at ORBITAL_ZOOM_MAX. What a window rung
 // shows past the edge of its ground while it is dragged.
-void DrawLunarGlobeView(const OrbitalCamera& camera, int screenWidth, int screenHeight);
+void DrawLunarGlobeView(const OrbitalCamera& camera, int screenWidth, int screenHeight,
+                        const LunarGlobeDetail* detail = nullptr);
+
+// The mosaic's texel, km: what the globe can show before it only magnifies.
+double LunarGlobeTexelKm();
 
 // Turn and zoom from the mouse: left-drag spins, the wheel zooms about
 // the centre, and the globe drifts on its own when left alone if

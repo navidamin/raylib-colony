@@ -108,8 +108,11 @@ static ViewNotes NotesForView(int level, bool hasColony)
                 {"OK",   "  and comes back still and zoomed out (x1.3)."},
                 {"OK",   "Claiming flies: the globe turns and zooms onto"},
                 {"OK",   "  the district (--shots keeps 25/50/80 % frames)."},
-                {"GAP",  "Zoom stops at x8 - past that the WAC mosaic"},
-                {"GAP",  "  (~1.3 km/px) has nothing left to resolve."},
+                {"OK",   "Zoomed in it is the whole 1.3 km mosaic,"},
+                {"OK",   "  sharpened; with ?ground=surface, once it"},
+                {"OK",   "  stops, the district's ground fades in."},
+                {"GAP",  "Zoom stops at x8, and the default ground"},
+                {"GAP",  "  style gets no deep zoom (it looked worse)."},
             }};
     case 1:
         if (GetGroundStyle() == GroundStyle::SURFACE)

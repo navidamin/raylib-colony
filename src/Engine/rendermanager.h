@@ -19,6 +19,8 @@
 #include <string>
 #include <map>
 
+struct LunarGlobeDetail;
+
 class RenderManager {
 public:
     RenderManager(int screenWidth, int screenHeight);
@@ -55,6 +57,10 @@ public:
     // covered too.
     float WindowTextureSpanKm(double spanKm) const;
     void SetScreenSize(int w, int h) { screenWidth = w; screenHeight = h; }
+    // The globe's deep zoom without the waiting: built the frame it is
+    // wanted, all at once, shown without a fade -- for the tools that draw
+    // one frame (preview, viewtest).
+    void SetGlobeDetailImmediate(bool on) { globeDetailImmediate = on; }
     void DrawHudHeader(const char* title, const char* sub);
     void DrawHudKeys(const char* keys);
     void DrawHudText(const char* text, int x, int y, int size, Color c, bool bold);
@@ -220,6 +226,36 @@ private:
     void SurveyDrawSkirt(const SurveyCursor& cursor, const SurveyViewport& viewport,
                          float coveredKm, int w, int h);
     void ReleaseSkirt();
+    // The globe's deep zoom: past the zoom where the mosaic only
+    // magnifies, the one surface for the view the globe stopped on, laid
+    // into the globe where it lies (LunarGlobeDetail). Built a piece a
+    // frame into a canvas, a third of a second after the globe stops, and
+    // shown when it is whole; GPU path and ?ground=surface only; dropped
+    // below the globe.
+    struct GlobeDetail
+    {
+        RenderTexture2D target = {};        // the canvas, north at v = 0
+        double latDeg = 0.0, lonDeg = 0.0;  // its centre, and scale latitude
+        double widthKm = 0.0, heightKm = 0.0;
+        double kmPerTexel = 0.0;
+        double kmPerPx = 0.0;               // the view's scale it was built for
+        int cols = 0, rows = 0, next = 0;   // its pieces
+        int pieceRes = 0;
+        double pieceKm = 0.0;
+        double startedAt = 0.0;             // when the build began
+        double buildMs = 0.0, longestMs = 0.0;
+        bool reliefPending = false;         // built before its relief was in
+        double readyAt = -1.0;              // whole: when (the fade runs from it)
+    };
+    GlobeDetail globeShown, globeBuilding;
+    double globeSeenLat = 999.0, globeSeenLon = 999.0, globeSeenZoom = 0.0;
+    double globeStillSince = 0.0;
+    bool globeDetailImmediate = false;
+    void UpdateGlobeDetail(int w, int h);
+    void StartGlobeDetail(double latDeg, double lonDeg, double kmPerPx, int w, int h);
+    void StepGlobeDetail();
+    bool CurrentGlobeDetail(int w, int h, LunarGlobeDetail* out);
+    void ReleaseGlobeDetail();
     void SurveyDrawRegionCard(const RegionIdentity& id, int level, int px, int py, int pw,
                               const char* hoverKey, float psrKm);
     void SurveyDrawLevelCard(int level, const GroundStats& g,

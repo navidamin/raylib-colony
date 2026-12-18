@@ -440,7 +440,9 @@ void RenderManager::SurveyDrawGlobeRung(const SiteSelectionController& ctl,
     ClearBackground(SV_SPACE);
     if (LunarGlobeReady())
     {
-        DrawLunarGlobe(w, h);
+        UpdateGlobeDetail(w, h);
+        LunarGlobeDetail detail;
+        DrawLunarGlobe(w, h, CurrentGlobeDetail(w, h, &detail) ? &detail : nullptr);
     }
     else if (orbitalNearTexture.id != 0)
     {
@@ -502,6 +504,7 @@ void RenderManager::SurveyDrawWindowRung(const SiteSelectionController& ctl,
                                          int w, int h)
 {
     ClearBackground(BLACK);
+    if (globeShown.target.id != 0 || globeBuilding.target.id != 0) ReleaseGlobeDetail();
     const SurveyCursor* c = ctl.Cursor();
     const SurveyViewport& vp = ctl.Viewport();
     const SurveyLevelDef* ladder = GetSurveyLadder();
@@ -788,6 +791,275 @@ void RenderManager::SurveyDrawSkirt(const SurveyCursor& cursor, const SurveyView
     p->reliefPending = !ReliefWindowSettled(lat, lon, extentKm, skirtLat);
 }
 
+// ---------------------------------------------------------------------------
+// The globe's deep zoom (rendermanager.h GlobeDetail).
+//
+// Below about two screen pixels to a texel the globe has nothing left to
+// show but the mosaic magnified. The ground the district would draw for
+// the same view has: it is a function of place, so once the globe stops,
+// the view is built, and the globe draws it where it lies -- by latitude
+// and longitude, through the window's own projection, so a drag or a
+// zoom carries it with the globe until the next stop builds again. It is
+// built in pieces, one a frame, so the stop never freezes, and shown when
+// it is whole.
+
+namespace
+{
+
+const double GLOBE_DETAIL_SETTLE_S = 0.35;      // still this long before a build
+const double GLOBE_DETAIL_FADE_S = 0.3;
+const double GLOBE_DETAIL_RELIEF_WAIT_S = 1.5;  // pieces wait this long for tiles
+const double GLOBE_DETAIL_MAX_LAT = 72.0;       // the windows' projection gives out
+bool g_globeDetailFailed = false;               // the surface would not build: stop asking
+
+double SmoothStep(double a, double b, double x)
+{
+    double t = std::clamp((x - a) / (b - a), 0.0, 1.0);
+    return t * t * (3.0 - 2.0 * t);
+}
+
+// km a screen pixel spans at the middle of the disc (OrbitalDiscRadiusPx's
+// formula on this camera).
+double GlobeKmPerPx(double zoom, int w, int h)
+{
+    return 1737.4 / (std::min(w, h) * 0.46 * std::max(zoom, 1e-6));
+}
+
+// How much of the deep zoom's ground the view wants: none while each
+// mosaic texel still covers 1.3 screen pixels or fewer, all of it from two.
+double GlobeDetailWanted(double kmPerPx)
+{
+    return SmoothStep(1.3, 2.0, LunarGlobeTexelKm() / kmPerPx);
+}
+
+// (east, north) km of a place from a picture's centre, in its projection.
+void GlobeDetailOffset(double centreLat, double centreLon, double latDeg, double lonDeg,
+                       double* eastKm, double* northKm)
+{
+    double dLon = std::remainder(lonDeg - centreLon, 360.0);
+    *eastKm = dLon * MOON_KM_PER_DEG * std::cos(centreLat * DEG2RAD);
+    *northKm = (latDeg - centreLat) * MOON_KM_PER_DEG;
+}
+
+// The one surface only. The district's default style was tried here too,
+// built in one go: at this scale (half a kilometre a pixel, over 800 km)
+// its regolith turns to a stipple and the photograph's rilles wash out --
+// worse than the mosaic it would replace, supersampled or not, regolith
+// or not (2026-12-18).
+bool GlobeDetailGround()
+{
+    return !g_globeDetailFailed && GetGroundStyle() == GroundStyle::SURFACE
+        && SurfaceWindowAvailable() && TerrainChainOnGpu();
+}
+
+} // namespace
+
+void RenderManager::ReleaseGlobeDetail()
+{
+    if (globeShown.target.id != 0) UnloadRenderTexture(globeShown.target);
+    if (globeBuilding.target.id != 0) UnloadRenderTexture(globeBuilding.target);
+    globeShown = GlobeDetail{};
+    globeBuilding = GlobeDetail{};
+}
+
+// Watch the globe; once it has been still for a moment at a zoom past the
+// mosaic, and what is shown does not already serve the view, build it.
+void RenderManager::UpdateGlobeDetail(int w, int h)
+{
+    if (!GlobeDetailGround()) return;
+    const OrbitalCamera cam = GetOrbitalCamera();
+    const double now = GetTime();
+    const bool moved = std::fabs(cam.subLatDeg - globeSeenLat) > 1e-7
+                    || std::fabs(std::remainder(cam.subLonDeg - globeSeenLon, 360.0)) > 1e-7
+                    || std::fabs(cam.zoom - globeSeenZoom) > 1e-7 * cam.zoom;
+    if (moved)
+    {
+        globeSeenLat = cam.subLatDeg;
+        globeSeenLon = cam.subLonDeg;
+        globeSeenZoom = cam.zoom;
+        globeStillSince = now;
+        // A build under way is for a view that is gone.
+        if (globeBuilding.target.id != 0 && !globeDetailImmediate)
+        {
+            UnloadRenderTexture(globeBuilding.target);
+            globeBuilding = GlobeDetail{};
+        }
+    }
+    const double kmPerPx = GlobeKmPerPx(cam.zoom, w, h);
+    if (GlobeDetailWanted(kmPerPx) <= 0.0) return;
+
+    if (globeBuilding.target.id != 0)
+    {
+        StepGlobeDetail();
+        return;
+    }
+    if (!globeDetailImmediate && now - globeStillSince < GLOBE_DETAIL_SETTLE_S) return;
+    const double wKm = w * kmPerPx, hKm = h * kmPerPx;
+    if (std::fabs(cam.subLatDeg) + hKm * 0.5 / MOON_KM_PER_DEG > GLOBE_DETAIL_MAX_LAT) return;
+
+    // Already built for this view -- covering the screen, at about its
+    // resolution -- unless it was built before its relief was in.
+    const GlobeDetail& d = globeShown;
+    if (d.target.id != 0)
+    {
+        double east = 0.0, north = 0.0;
+        GlobeDetailOffset(d.latDeg, d.lonDeg, cam.subLatDeg, cam.subLonDeg, &east, &north);
+        // Against the scale it was built for: its texels can be coarser
+        // than the screen's pixels, where the GPU builds less than a
+        // screen's width.
+        const double ratio = kmPerPx / d.kmPerPx;
+        const bool serves = ratio > 0.8 && ratio < 1.6
+                         && std::fabs(east) + wKm * 0.5 <= d.widthKm * 0.5 * 1.01
+                         && std::fabs(north) + hKm * 0.5 <= d.heightKm * 0.5 * 1.01;
+        if (serves)
+        {
+            if (!d.reliefPending) return;
+            double extent = std::max(d.widthKm, d.heightKm) + d.pieceKm * 0.5;
+            if (!ReliefWindowSettled(d.latDeg, d.lonDeg, extent, d.latDeg)) return;
+            globeShown.reliefPending = false;
+            if (!ReliefWindowCovered(d.latDeg, d.lonDeg, extent, d.latDeg)) return;
+            // Its tiles are in: the same view again, on them.
+            StartGlobeDetail(d.latDeg, d.lonDeg, d.kmPerPx, w, h);
+            return;
+        }
+    }
+    StartGlobeDetail(cam.subLatDeg, cam.subLonDeg, kmPerPx, w, h);
+}
+
+void RenderManager::StartGlobeDetail(double latDeg, double lonDeg, double kmPerPx, int w, int h)
+{
+    if (globeBuilding.target.id != 0) UnloadRenderTexture(globeBuilding.target);
+    globeBuilding = GlobeDetail{};
+    GlobeDetail d;
+    d.latDeg = latDeg;
+    d.lonDeg = lonDeg;
+    d.kmPerPx = kmPerPx;
+    d.startedAt = GetTime();
+    const int res = TerrainGpuWindowRes(w);
+    const double wKm = w * kmPerPx, hKm = h * kmPerPx;
+    // Square pieces about a third of the screen's short side, sized to
+    // tile it with as little overhang as that allows (15 on a landscape
+    // screen), in one projection -- the view centre's -- into a canvas
+    // shown when it is whole.
+    const double third = std::min(wKm, hKm) / 3.0;
+    d.pieceKm = std::max(wKm / std::max(1, (int)(wKm / third)),
+                         hKm / std::max(1, (int)(hKm / third)));
+    d.cols = std::max(1, (int)std::ceil(wKm / d.pieceKm - 1e-6));
+    d.rows = std::max(1, (int)std::ceil(hKm / d.pieceKm - 1e-6));
+    d.widthKm = d.cols * d.pieceKm;
+    d.heightKm = d.rows * d.pieceKm;
+    d.pieceRes = std::max(64, (int)std::lround(res * d.pieceKm / wKm) / 8 * 8);
+    d.kmPerTexel = d.pieceKm / d.pieceRes;
+    d.target = LoadRenderTexture(d.cols * d.pieceRes, d.rows * d.pieceRes);
+    if (d.target.id == 0) return;
+    SetTextureFilter(d.target.texture, TEXTURE_FILTER_BILINEAR);
+    BeginTextureMode(d.target);
+    ClearBackground(BLANK);
+    EndTextureMode();
+    for (int j = 0; j < d.rows; j++)
+    {
+        for (int i = 0; i < d.cols; i++)
+        {
+            double east = (i + 0.5) * d.pieceKm - d.widthKm * 0.5;
+            double north = d.heightKm * 0.5 - (j + 0.5) * d.pieceKm;
+            ReliefPrefetch(latDeg + north / MOON_KM_PER_DEG,
+                           lonDeg + east / (MOON_KM_PER_DEG * std::cos(latDeg * DEG2RAD)),
+                           d.pieceKm * 1.5, latDeg);
+        }
+    }
+    globeBuilding = d;
+    StepGlobeDetail();
+}
+
+// The one surface's next piece (all of them, when immediate). A piece
+// waits a moment for its relief tiles, then is built on what is there.
+void RenderManager::StepGlobeDetail()
+{
+    GlobeDetail& d = globeBuilding;
+    if (d.target.id == 0) return;
+    const int total = d.cols * d.rows;
+    const double cosLat = std::cos(d.latDeg * DEG2RAD);
+    while (d.next < total)
+    {
+        const int i = d.next % d.cols, j = d.next / d.cols;      // j = 0 the north row
+        const double east = (i + 0.5) * d.pieceKm - d.widthKm * 0.5;
+        const double north = d.heightKm * 0.5 - (j + 0.5) * d.pieceKm;
+        const double lat = d.latDeg + north / MOON_KM_PER_DEG;
+        const double lon = d.lonDeg + east / (MOON_KM_PER_DEG * cosLat);
+        const double extent = d.pieceKm * 1.5;      // what GenerateSurfaceWindowGPU reads
+        const bool settled = ReliefWindowSettled(lat, lon, extent, d.latDeg);
+        if (!settled && !globeDetailImmediate
+            && GetTime() - d.startedAt < GLOBE_DETAIL_RELIEF_WAIT_S)
+            return;
+        const double t0 = GetTime();
+        TerrainGpuChain chain;
+        bool relief = false;
+        if (!GenerateSurfaceWindowGPU(lat, lon, d.pieceKm, d.pieceRes, &chain, &relief, d.latDeg))
+        {
+            TraceLog(LOG_WARNING, "TERRAIN: globe deep zoom: the surface did not build; none from now on");
+            g_globeDetailFailed = true;
+            UnloadRenderTexture(d.target);
+            d = GlobeDetail{};
+            return;
+        }
+        if (!settled) d.reliefPending = true;
+        // Into the canvas with north at v = 0, as the window chains draw:
+        // a render texture's first row is the bottom of what was drawn
+        // into it, so the north row goes at the bottom, the piece flipped.
+        const Texture2D& t = chain.color[0].texture;
+        BeginTextureMode(d.target);
+        DrawTexturePro(t, Rectangle{ 0, 0, (float)t.width, -(float)t.height },
+                       Rectangle{ (float)(i * d.pieceRes), (float)((d.rows - 1 - j) * d.pieceRes),
+                                  (float)d.pieceRes, (float)d.pieceRes },
+                       Vector2{ 0, 0 }, 0.0f, WHITE);
+        EndTextureMode();
+        UnloadTerrainGpuChain(&chain);
+        const double ms = (GetTime() - t0) * 1000.0;
+        d.buildMs += ms;
+        d.longestMs = std::max(d.longestMs, ms);
+        d.next++;
+        if (!globeDetailImmediate) break;
+    }
+    if (d.next < total) return;
+
+    d.readyAt = GetTime();
+    // Taking over from a picture already in view, it swaps in: fading
+    // from nothing would show the mosaic for a moment between the two.
+    if (globeShown.target.id != 0 && globeShown.readyAt >= 0.0)
+        d.readyAt -= GLOBE_DETAIL_FADE_S;
+    TraceLog(LOG_INFO, "TERRAIN: globe deep zoom, %.0f x %.0f km, one surface in %d pieces "
+             "of %d px, %.0f ms over %.2f s, longest piece %.0f ms%s",
+             d.widthKm, d.heightKm, total, d.pieceRes, d.buildMs, GetTime() - d.startedAt,
+             d.longestMs, d.reliefPending ? ", relief to come" : "");
+    if (globeShown.target.id != 0) UnloadRenderTexture(globeShown.target);
+    globeShown = d;
+    globeBuilding = GlobeDetail{};
+}
+
+// What to lay into the globe this frame: the shown picture, as much of it
+// as the zoom wants, faded in after it arrives and out again when the view
+// is zoomed so far out past it that it would alias.
+bool RenderManager::CurrentGlobeDetail(int w, int h, LunarGlobeDetail* out)
+{
+    const GlobeDetail& d = globeShown;
+    if (d.target.id == 0 || d.readyAt < 0.0) return false;
+    const OrbitalCamera cam = GetOrbitalCamera();
+    const double kmPerPx = GlobeKmPerPx(cam.zoom, w, h);
+    const double fade = globeDetailImmediate ? 1.0
+                      : std::clamp((GetTime() - d.readyAt) / GLOBE_DETAIL_FADE_S, 0.0, 1.0);
+    const double fine = 1.0 - SmoothStep(1.6, 2.6, kmPerPx / d.kmPerTexel);
+    const double mix = GlobeDetailWanted(kmPerPx) * fade * fine;
+    if (mix <= 0.0) return false;
+    out->texture = d.target.texture;
+    out->latDeg = d.latDeg;
+    out->lonDeg = d.lonDeg;
+    out->widthKm = d.widthKm;
+    out->heightKm = d.heightKm;
+    out->scaleLatDeg = d.latDeg;
+    out->mix = (float)mix;
+    return true;
+}
+
 // While the ground is dragged, the picture built for the window slides
 // with it, and the edge it uncovers shows the globe beneath: the mosaic
 // the ground was made from, turned to the middle of the screen at the
@@ -814,7 +1086,13 @@ void RenderManager::SurveyDrawFlight(const SiteSelectionController& ctl,
     if (ctl.FlightKind() == 1)
     {
         ClearBackground(SV_SPACE);
-        if (LunarGlobeReady()) DrawLunarGlobe(w, h);
+        if (LunarGlobeReady())
+        {
+            // The deep zoom's ground stays where it lies as the camera
+            // dives: drawn, not rebuilt.
+            LunarGlobeDetail detail;
+            DrawLunarGlobe(w, h, CurrentGlobeDetail(w, h, &detail) ? &detail : nullptr);
+        }
         int hoverIndex = 0;
         SurveyDrawGlobeMarkers(colonies, current, Vector2{ -1000.0f, -1000.0f }, w, h, &hoverIndex);
     }
