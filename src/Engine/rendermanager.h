@@ -52,6 +52,10 @@ public:
     // Have a window's ground ready for the frames ahead (a flight's
     // destination). spanKm as for EnsureTerrainAt.
     void RequestGround(const LunarPoint& point, float spanKm);
+    // A dive into the cursor builds its own ground on the way down, the
+    // destination's included, a piece a frame: the one surface on the GPU.
+    // Where it does, the flow does not ask for the destination too.
+    bool DiveStreams() const;
     // The texture span the survey and Colony views build for a window of
     // spanKm on this screen: widened so a landscape screen's width is
     // covered too.
@@ -205,8 +209,10 @@ private:
     void SurveyDrawFlight(const SiteSelectionController& ctl, std::vector<Colony*>& colonies,
                           const Colony* current, int w, int h);
     void SurveyDrawPanBackdrop(const SiteSelectionController& ctl, int w, int h);
+    // sx widens the picture east-west about the viewport's centre (a dive
+    // easing into its destination's projection); 1 everywhere else.
     void SurveyDrawGround(const SurveyCursor& cursor, const SurveyViewport& viewport,
-                          float zoomK, int w, int h);
+                          float zoomK, int w, int h, float sx = 1.0f);
     // The one surface's skirt: pieces of ground round a window rung's
     // picture, in the window's own projection, so a drag uncovers ground
     // and not the globe. Each is a quarter of the picture, at a little
@@ -260,6 +266,74 @@ private:
     void StepGlobeDetail();
     bool CurrentGlobeDetail(int w, int h, LunarGlobeDetail* out);
     void ReleaseGlobeDetail();
+    // A square picture of the one surface, built a piece a frame into a
+    // canvas (north at v = 0) in one projection -- scaleLatDeg's -- so the
+    // pieces meet edge to edge. The canvas is made at the first piece.
+    struct SurfaceCanvas
+    {
+        RenderTexture2D target = {};
+        double latDeg = 0.0, lonDeg = 0.0;  // its centre
+        double scaleLatDeg = 0.0;           // its projection
+        double spanKm = 0.0;                // its side
+        int n = 0, pieceRes = 0, next = 0;  // n x n pieces
+        bool reliefPending = false;         // a piece was built before its relief
+        double buildMs = 0.0, longestMs = 0.0;
+        double readyAt = -1.0;              // whole: when
+        bool Ready() const { return n > 0 && next >= n * n; }
+    };
+    static void StartSurfaceCanvas(SurfaceCanvas& c, double latDeg, double lonDeg,
+                                   double spanKm, int res, int n, double scaleLatDeg);
+    static bool StepSurfaceCanvas(SurfaceCanvas& c);   // one piece; false: it cannot build
+    static void FreeSurfaceCanvas(SurfaceCanvas& c);
+    // A dive (a flight into the cursor, rendermanager_survey.cpp): the
+    // ground ahead of the camera, streamed coarse to fine -- one picture
+    // an octave of the zoom, each the screen at that zoom where the camera
+    // will be then, and last the landing rung's own window, which goes
+    // into the terrain cache when the dive lands so the rung has nothing
+    // left to build. Built a piece a frame, in that order -- from the
+    // moment the pointer rests on a cell, so with a mouse most of it is
+    // there before the click -- and each drawn where it lies once it is
+    // sharper than what is under it.
+    struct DivePicture
+    {
+        SurfaceCanvas canvas;
+        double xKm = 0.0, yKm = 0.0;        // its centre, km in the rung's window
+        float zoom = 0.0f;                  // the zoom it is the screen at
+        bool destination = false;
+    };
+    struct Dive
+    {
+        bool planned = false;
+        SurveyDivePath path;                // what it was planned for
+        double windowLat = 0.0, windowLon = 0.0;    // over the rung's window here
+        bool flying = false;                // its flight has begun
+        int serial = -1;                    // the controller's FlightSerial
+        double siteLat = 0.0, siteLon = 0.0;
+        float siteSpanKm = 0.0f;            // the landing window's texture span
+        double gx = 1.0;                    // its east-west scale against the rung's
+        double startedAt = 0.0;             // planned
+        double flightStartedAt = 0.0;
+        int piecesBefore = 0;               // built before the click
+        std::vector<DivePicture> pictures;  // coarse to fine
+        bool failed = false;
+    };
+    Dive dive;
+    SurveyDivePath diveRestPath;            // the dive a click would fly, as last seen
+    double diveRestLat = 999.0, diveRestLon = 999.0;
+    double diveRestSince = 0.0;
+    // One piece of ground a frame between the skirt and the dive.
+    unsigned int surveyFrame = 0, pieceFrame = ~0u;
+    bool DiveMatches(const SurveyCursor& c, const SurveyDivePath& p) const;
+    void PlanDive(const SurveyCursor& c, const SurveyDivePath& p, int w, int h);
+    bool StepDive(float zoomNow = 0.0f);
+    void PrepareDive(const SiteSelectionController& ctl, int w, int h);
+    void UpdateDive(const SiteSelectionController& ctl, int w, int h);
+    void DrawDive(const SiteSelectionController& ctl, int w, int h, float pxPerKm, float sx);
+    void LandDive(const SiteSelectionController& ctl);
+    void ReleaseDive();
+    // A window built elsewhere (a dive's destination), handed to the cache.
+    void AdoptTerrainWindow(const LunarPoint& point, float spanKm, RenderTexture2D target,
+                            bool reliefPending, double ms);
     void SurveyDrawRegionCard(const RegionIdentity& id, int level, int px, int py, int pw,
                               const char* hoverKey, float psrKm);
     void SurveyDrawLevelCard(int level, const GroundStats& g,

@@ -70,6 +70,23 @@ struct SurveyLayout
 SurveyLayout ComputeSurveyLayout(int screenW, int screenH, Vector2 pointer,
                                  int level, bool founded);
 
+// A dive (a flight into the cursor, kind 2): from the view at zoom z0,
+// centred at `from`, to the cursor's window at zoom z1, centred at
+// `target` (km east/north in the rung's window). The zoom climbs in log
+// space and the camera follows the zoom, not the clock, so the path can be
+// drawn ahead: where the camera is at any zoom on it.
+struct SurveyDivePath
+{
+    float z0 = 1.0f, z1 = 1.0f;
+    double fromXKm = 0.0, fromYKm = 0.0;
+    double targetXKm = 0.0, targetYKm = 0.0;
+};
+// 0..1 along the path's log zoom.
+float SurveyDiveProgressAt(const SurveyDivePath& p, float zoom);
+// The camera centre at a zoom on the path: the target's screen offset
+// falls straight to zero.
+void SurveyDiveCamAtZoom(const SurveyDivePath& p, float zoom, double* camXKm, double* camYKm);
+
 class SiteSelectionController
 {
 public:
@@ -147,6 +164,15 @@ public:
     float FlightZoomK() const { return flight.zoomK; }
     double FlightCamXKm() const { return flight.camXKm; }
     double FlightCamYKm() const { return flight.camYKm; }
+    // Kind 2's whole path (SurveyDivePath), for drawing ahead of it.
+    SurveyDivePath FlightPath() const;
+    // How far along kind 2's zoom is, 0..1 in log zoom.
+    float FlightProgress() const { return SurveyDiveProgressAt(FlightPath(), flight.zoomK); }
+    // Counts the flights begun, so a drawer can tell a new one.
+    int FlightSerial() const { return flightSerial; }
+    // The dive a click would fly from here, now: on a window rung above
+    // the site, still, not dragged. False anywhere else.
+    bool NextDivePath(SurveyDivePath* out) const;
     // The flight ended this frame and the rung changed underneath it.
     bool LandedThisFrame() const { return landed; }
     // Commit changed the rung this frame (including a reset).
@@ -217,6 +243,7 @@ private:
     PlacementVerdict verdict;
 
     Flight flight;
+    int flightSerial = 0;
     bool landed = false;
     bool rungChanged = false;
 

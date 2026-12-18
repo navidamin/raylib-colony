@@ -125,10 +125,11 @@ static ViewNotes NotesForView(int level, bool hasColony)
                     {"OK",   "  The site is this ground seen closer."},
                     {"OK",   "The cursor is the next rung's window: it"},
                     {"OK",   "  snaps to a 25 km grid; click descends."},
-                    {"OK",   "DRAG moves the window over the moon; the"},
-                    {"OK",   "  ground is rebuilt there on release."},
-                    {"GAP",  "The dive still stretches this picture and"},
-                    {"GAP",  "  swaps to the site's at the end (phase 2)."},
+                    {"OK",   "The dive streams the ground ahead of it, a"},
+                    {"OK",   "  picture an octave, from when the pointer"},
+                    {"OK",   "  rests; it lands on the site's own picture."},
+                    {"GAP",  "DRAG release rebuilds the window in one frame;"},
+                    {"GAP",  "  Esc jumps back up (phase 2, next)."},
                 }};
         if (GetDistrictStyle() == DistrictStyle::SUPERSAMPLED)
             return {

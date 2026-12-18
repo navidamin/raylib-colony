@@ -176,7 +176,10 @@ SurveyFlow::Frame SurveyFlow::EndFrame(RenderManager& rm)
         int nextLevel = std::min(levelBefore + 1, SURVEY_LEVEL_COUNT - 1);
         if (ctl.FlightKind() == 1) { target.latDeg = hoverLat; target.lonDeg = hoverLon; }
         else                       { target.latDeg = cursorLat; target.lonDeg = cursorLon; }
-        rm.RequestGround(target, rm.WindowTextureSpanKm(ladder[nextLevel].windowSpanKm));
+        // A dive builds its destination itself, in pieces; asked for here
+        // it would be built whole, a stall at the dive's first frame.
+        if (ctl.FlightKind() == 1 || !rm.DiveStreams())
+            rm.RequestGround(target, rm.WindowTextureSpanKm(ladder[nextLevel].windowSpanKm));
     }
 
     if (ctl.Founded())

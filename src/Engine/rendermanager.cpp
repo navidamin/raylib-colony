@@ -527,6 +527,7 @@ void RenderManager::DrawColonyView(Camera2D camera, Colony* colony, Planet* plan
     // The ladder's skirt is the ladder's: off it, its pieces are memory.
     if (!skirtPieces.empty()) ReleaseSkirt();
     if (globeShown.target.id != 0 || globeBuilding.target.id != 0) ReleaseGlobeDetail();
+    if (!dive.pictures.empty()) ReleaseDive();
 
     // Start drawing with camera transformation
     BeginMode2D(camera);
@@ -815,6 +816,7 @@ void RenderManager::UnloadTerrainLevels()
     }
     ReleaseSkirt();
     ReleaseGlobeDetail();
+    ReleaseDive();
     UnloadTerrainGpu();
 
     for (int i = 0; i < 3; i++) terrainLevels[i] = {0};
@@ -992,6 +994,37 @@ void RenderManager::UploadReadyTerrain()
         e.lastUsed = 0;
         e.valid = true;
     }
+}
+
+// A window built in pieces elsewhere -- a dive's destination, built while
+// the camera flew -- handed to the cache, so the rung it lands on binds it
+// instead of building it. Logged as any other build (the browser check
+// reads the line).
+void RenderManager::AdoptTerrainWindow(const LunarPoint& point, float spanKm,
+                                       RenderTexture2D target, bool reliefPending, double ms)
+{
+    TerrainKey key = MakeTerrainKey(point, spanKm);
+    if (target.id == 0) return;
+    if (FindTerrainSlot(key) >= 0)
+    {
+        UnloadRenderTexture(target);
+        return;
+    }
+    int slot = ClaimTerrainSlot();
+    TerrainCacheEntry& e = terrainCache[slot];
+    for (int i = 0; i < 3; i++)
+    {
+        e.targets[i] = {};
+        e.levels[i] = {0};
+    }
+    e.targets[0] = target;
+    e.levels[0] = target.texture;
+    e.levelCount = 1;
+    e.key = key;
+    e.lastUsed = ++terrainClock;
+    e.valid = true;
+    e.reliefPending = reliefPending;
+    LogTerrainBuilt(key, point, target.texture.width, true, ms);
 }
 
 // Queue a place's chain for the frames ahead. The sects of the colony

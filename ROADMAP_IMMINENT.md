@@ -69,7 +69,7 @@ phase numbers (not the project's):
 |---|---|---|
 | 0 | Quick fixes (below) | ✅ done 2026-12-17 |
 | 1 | One surface for the whole Moon: tiles where every pixel depends only on place and scale; one height model (LOLA + Kaguya + synthetic below 237 m), one albedo, one sun | ✅ the game's default ground since 2026-12-18 |
-| 2 | Motion: every change a camera flight over that surface, detail streamed coarse to fine, no stalls; eased zoom, pinch, momentum | after 1 |
+| 2 | Motion: every change a camera flight over that surface, detail streamed coarse to fine, no stalls; eased zoom, pinch, momentum | in progress: the dive streams (2026-12-18) |
 | 3 | One UI system: shared tokens with the unit screens, motion, labels by zoom, a name for every place | alongside 1-2 |
 | 4 | Site selection as a map: layers on the ground, the verdict on the ground, compare sites, a founding moment | after 2 |
 | 5 | Colony and Sect views on the same surface; the domeforge Sect view merged | last |
@@ -181,8 +181,33 @@ phase numbers (not the project's):
   builder should record coverage so the surface synthesizes the missing
   band there; the relief tiles' JPEG blocks; the clasts, grit and mottle of
   the game's regolith are not in the surface yet; a release still rebuilds
-  the window in one frame (a hitch); the dive still stretches the district
-  and swaps (phase 2).
+  the window in one frame (a hitch; phase 2).
+
+### Phase 2: Motion (in progress)
+
+Slices, in order: (1) the dive into the site streams its ground; (2) Esc
+flies back up instead of jumping; (3) the globe-to-district flight lands
+on ground already built; (4) a drag's release builds in pieces, not in
+one frame; (5) eased wheel zoom, pinch, momentum.
+
+- Done 2026-12-18, slice 1: the district-to-site dive no longer stretches
+  the district 8x and swaps to the site at the end, and no longer builds
+  the site whole in its first frame (the flow asked for it). A picture of
+  the one surface for each octave of the zoom, a quarter wider than the
+  screen where the camera will be then, and last the site's own window,
+  are built a piece a frame (nine each), coarse to fine, from when the
+  pointer rests 0.4 s on a cell -- with a mouse, all 27 are there before
+  the click -- and drawn where they lie as each becomes sharper than the
+  one under it, edges feathered; the frame eases east-west into the
+  site's projection (3% at 30 degrees, 10% at 60) so the last frame is the
+  site's picture exactly, which goes into the terrain cache on landing.
+  In flight, a picture the zoom has passed is skipped. About four site
+  windows' work in all. `PlanDive` / `StepDive` / `SurfaceCanvas`
+  (`rendermanager_survey.cpp`), `SurveyDivePath`
+  (`site_selection_controller.h`). Not measurable here: the sandbox's
+  software renderers take seconds a piece; the log line `TERRAIN: dive`
+  says how many pieces were built before the click and in flight, and the
+  longest.
 
 ## Recent Completions (2026-09-24)
 

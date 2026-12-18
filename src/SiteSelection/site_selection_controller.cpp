@@ -581,6 +581,49 @@ void SiteSelectionController::BeginDescentZoom(double targetXKm, double targetYK
     flight.t = 0.0f;
     flight.seconds = FlightSeconds(flight.ratio / flight.fromZoomK);
     flight.active = true;
+    flightSerial++;
+}
+
+SurveyDivePath SiteSelectionController::FlightPath() const
+{
+    SurveyDivePath p;
+    p.z0 = flight.fromZoomK;
+    p.z1 = flight.ratio;
+    p.fromXKm = flight.fromCamXKm;
+    p.fromYKm = flight.fromCamYKm;
+    p.targetXKm = flight.targetXKm;
+    p.targetYKm = flight.targetYKm;
+    return p;
+}
+
+bool SiteSelectionController::NextDivePath(SurveyDivePath* out) const
+{
+    const SurveyCursor* c = Cursor();
+    if (level <= 0 || AtSiteRung() || flight.active || founded || panning || !c
+        || c->footprintKm <= 0.0)
+        return false;
+    // As BeginDescentZoom would set it, from the view as it is.
+    out->z0 = zoomK;
+    out->z1 = (float)(c->windowSpanKm / c->footprintKm);
+    out->fromXKm = camXKm;
+    out->fromYKm = camYKm;
+    out->targetXKm = c->offsetXKm;
+    out->targetYKm = c->offsetYKm;
+    return true;
+}
+
+float SurveyDiveProgressAt(const SurveyDivePath& p, float zoom)
+{
+    if (p.z1 <= p.z0 * 1.0001f) return 1.0f;
+    return std::clamp(std::log(zoom / p.z0) / std::log(p.z1 / p.z0), 0.0f, 1.0f);
+}
+
+void SurveyDiveCamAtZoom(const SurveyDivePath& p, float zoom, double* camXKm, double* camYKm)
+{
+    float e = SurveyDiveProgressAt(p, zoom);
+    double keep = (1.0 - e) * p.z0 / std::max(zoom, 1e-6f);  // of the target's starting screen offset
+    *camXKm = p.targetXKm - (p.targetXKm - p.fromXKm) * keep;
+    *camYKm = p.targetYKm - (p.targetYKm - p.fromYKm) * keep;
 }
 
 void SiteSelectionController::AdvanceFlight(float dt)
@@ -616,10 +659,8 @@ void SiteSelectionController::AdvanceFlight(float dt)
         // destination's screen offset falls straight to zero.
         float z0 = flight.fromZoomK;
         float zoom = z0 * std::pow(flight.ratio / z0, e);
-        double keep = (1.0 - e) * z0 / zoom;   // of the target's starting screen offset
         flight.zoomK = zoom;
-        flight.camXKm = flight.targetXKm - (flight.targetXKm - flight.fromCamXKm) * keep;
-        flight.camYKm = flight.targetYKm - (flight.targetYKm - flight.fromCamYKm) * keep;
+        SurveyDiveCamAtZoom(FlightPath(), zoom, &flight.camXKm, &flight.camYKm);
     }
 
     if (flight.t >= 1.0f) flight.active = false;

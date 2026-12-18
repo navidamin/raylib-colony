@@ -23,6 +23,7 @@
 #include "survey_cursor.h"
 #include "survey_hints.h"
 #include "terrain_synthesis.h"
+#include "rlgl.h"
 
 #include <algorithm>
 #include <cmath>
@@ -416,6 +417,7 @@ void RenderManager::DrawSurveyView(const SiteSelectionController& ctl, const Sur
     int h = GetScreenHeight();
     pendingHintRowY = -1;
     pendingHint = { nullptr, nullptr };
+    surveyFrame++;
 
     if (ctl.FlightActive())
     {
@@ -438,6 +440,7 @@ void RenderManager::SurveyDrawGlobeRung(const SiteSelectionController& ctl,
                                         int w, int h)
 {
     ClearBackground(SV_SPACE);
+    if (dive.planned) ReleaseDive();
     if (LunarGlobeReady())
     {
         UpdateGlobeDetail(w, h);
@@ -505,6 +508,7 @@ void RenderManager::SurveyDrawWindowRung(const SiteSelectionController& ctl,
 {
     ClearBackground(BLACK);
     if (globeShown.target.id != 0 || globeBuilding.target.id != 0) ReleaseGlobeDetail();
+    if (dive.flying) LandDive(ctl);
     const SurveyCursor* c = ctl.Cursor();
     const SurveyViewport& vp = ctl.Viewport();
     const SurveyLevelDef* ladder = GetSurveyLadder();
@@ -531,6 +535,7 @@ void RenderManager::SurveyDrawWindowRung(const SiteSelectionController& ctl,
         SurveyDrawSkirt(*c, vp, WindowTextureSpanKm(spanKm), w, h);
     }
     SurveyDrawGround(*c, vp, ctl.ZoomK(), w, h);
+    PrepareDive(ctl, w, h);
     if (c->windowSpanKm >= 25.0) FeatureArcsInWindow(*c, vp, w, h, SurveyCursorRect(*c, vp));
     SurveyDrawWindowMarkers(*c, vp, colonies, current);
 
@@ -602,7 +607,7 @@ void RenderManager::SurveyDrawWindowRung(const SiteSelectionController& ctl,
 // zoom and camera come for free. Zoomed out past the window, the picture
 // is the same cache's 1/zoomMin window.
 void RenderManager::SurveyDrawGround(const SurveyCursor& cursor, const SurveyViewport& vp,
-                                     float zoomK, int w, int h)
+                                     float zoomK, int w, int h, float sx)
 {
     (void)w; (void)h;
     double spanKm = cursor.windowSpanKm;
@@ -624,7 +629,7 @@ void RenderManager::SurveyDrawGround(const SurveyCursor& cursor, const SurveyVie
     float side = texSpan * pxPerKm;
     Vector2 vc = { vp.x + vp.width * 0.5f, vp.y + vp.height * 0.5f };
     Rectangle src = { 0, 0, (float)tex->width, (float)tex->height };
-    Rectangle dst = { vc.x - side * 0.5f, vc.y - side * 0.5f, side, side };
+    Rectangle dst = { vc.x - side * sx * 0.5f, vc.y - side * 0.5f, side * sx, side };
     DrawTexturePro(*tex, src, dst, Vector2{ 0, 0 }, 0.0f, WHITE);
 
     // Zoomed out before the wider window's relief tiles are in, it is the
@@ -638,7 +643,8 @@ void RenderManager::SurveyDrawGround(const SurveyCursor& cursor, const SurveyVie
         {
             float ownSide = ownSpan * pxPerKm;
             Rectangle osrc = { 0, 0, (float)own->width, (float)own->height };
-            Rectangle odst = { vc.x - ownSide * 0.5f, vc.y - ownSide * 0.5f, ownSide, ownSide };
+            Rectangle odst = { vc.x - ownSide * sx * 0.5f, vc.y - ownSide * 0.5f,
+                               ownSide * sx, ownSide };
             DrawTexturePro(*own, osrc, odst, Vector2{ 0, 0 }, 0.0f, WHITE);
         }
     }
@@ -765,6 +771,7 @@ void RenderManager::SurveyDrawSkirt(const SurveyCursor& cursor, const SurveyView
     bool relief = false;
     if (!GenerateSurfaceWindowGPU(lat, lon, S, res, &chain, &relief, skirtLat)) return;
     skirtLastBuild = GetTime();
+    pieceFrame = surveyFrame;
     SkirtPiece* p = find(wantI, wantJ);
     if (!p)
     {
@@ -1156,6 +1163,416 @@ bool RenderManager::CurrentGlobeDetail(int w, int h, LunarGlobeDetail* out)
     return true;
 }
 
+// ---------------------------------------------------------------------------
+// A picture of the one surface built in pieces (rendermanager.h
+// SurfaceCanvas), and the dive that streams them (Dive).
+
+namespace
+{
+
+const double DIVE_FADE_S = 0.15;        // a picture that arrives late fades in
+bool g_diveFailed = false;              // the surface would not build: stop asking
+
+// The landing window's east-west scale against the rung's own: windows are
+// widened by the cosine of their own centre's latitude.
+double DiveEastWestScale(const SurveyCursor& c)
+{
+    double lat = 0.0, lon = 0.0;
+    SurveyCursorLatLon(c, &lat, &lon);
+    return std::max(0.05, std::cos(c.windowLatDeg * DEG2RAD))
+         / std::max(0.05, std::cos(lat * DEG2RAD));
+}
+
+// A texture drawn with its edge faded out over featherPx, so a sharper
+// picture laid on a coarser one has no seam: nine quads, the outer ring's
+// outer corners transparent. rlgl, so it needs no shader of its own.
+void DrawTextureFeathered(const Texture2D& t, Rectangle dst, float featherPx, float alpha)
+{
+    if (alpha <= 0.0f || t.id == 0 || dst.width <= 0.0f || dst.height <= 0.0f) return;
+    const float fx = std::clamp(featherPx, 0.0f, dst.width * 0.5f);
+    const float fy = std::clamp(featherPx, 0.0f, dst.height * 0.5f);
+    const float xs[4] = { dst.x, dst.x + fx, dst.x + dst.width - fx, dst.x + dst.width };
+    const float ys[4] = { dst.y, dst.y + fy, dst.y + dst.height - fy, dst.y + dst.height };
+    const float us[4] = { 0.0f, fx / dst.width, 1.0f - fx / dst.width, 1.0f };
+    const float vs[4] = { 0.0f, fy / dst.height, 1.0f - fy / dst.height, 1.0f };
+    const float edge[4] = { 0.0f, 1.0f, 1.0f, 0.0f };
+    auto vertex = [&](int i, int j) {
+        rlColor4ub(255, 255, 255, (unsigned char)std::lround(255.0f * alpha * edge[i] * edge[j]));
+        rlTexCoord2f(us[i], vs[j]);
+        rlVertex2f(xs[i], ys[j]);
+    };
+    rlSetTexture(t.id);
+    rlBegin(RL_QUADS);
+    for (int j = 0; j < 3; j++)
+    {
+        for (int i = 0; i < 3; i++)
+        {
+            // raylib's own order: top-left, bottom-left, bottom-right, top-right.
+            vertex(i, j);
+            vertex(i, j + 1);
+            vertex(i + 1, j + 1);
+            vertex(i + 1, j);
+        }
+    }
+    rlEnd();
+    rlSetTexture(0);
+}
+
+} // namespace
+
+void RenderManager::StartSurfaceCanvas(SurfaceCanvas& c, double latDeg, double lonDeg,
+                                       double spanKm, int res, int n, double scaleLatDeg)
+{
+    FreeSurfaceCanvas(c);
+    c.latDeg = latDeg;
+    c.lonDeg = lonDeg;
+    c.scaleLatDeg = scaleLatDeg;
+    c.spanKm = spanKm;
+    c.n = std::max(1, n);
+    c.pieceRes = std::max(64, (res + 8 * c.n - 1) / (8 * c.n) * 8);
+    // Each piece reads half as much again round itself (shadows, the
+    // edge's shading): the outer ones reach a quarter piece past the side.
+    ReliefPrefetch(latDeg, lonDeg, spanKm * (1.0 + 0.5 / c.n), scaleLatDeg);
+}
+
+// The next piece, into the canvas with north at v = 0 as the window chains
+// draw (a render texture's first row is the bottom of what was drawn into
+// it, so the north row goes at the bottom, the piece flipped).
+bool RenderManager::StepSurfaceCanvas(SurfaceCanvas& c)
+{
+    if (c.Ready()) return true;
+    if (c.target.id == 0)
+    {
+        c.target = LoadRenderTexture(c.n * c.pieceRes, c.n * c.pieceRes);
+        if (c.target.id == 0) return false;
+        SetTextureFilter(c.target.texture, TEXTURE_FILTER_BILINEAR);
+        BeginTextureMode(c.target);
+        ClearBackground(BLANK);
+        EndTextureMode();
+    }
+    const int i = c.next % c.n, j = c.next / c.n;      // j = 0 the north row
+    const double pieceKm = c.spanKm / c.n;
+    const double east = (i + 0.5) * pieceKm - c.spanKm * 0.5;
+    const double north = c.spanKm * 0.5 - (j + 0.5) * pieceKm;
+    const double lat = c.latDeg + north / MOON_KM_PER_DEG;
+    const double lon = c.lonDeg + east / (MOON_KM_PER_DEG
+                                          * std::max(0.05, std::cos(c.scaleLatDeg * DEG2RAD)));
+    const double t0 = GetTime();
+    if (!ReliefWindowSettled(lat, lon, pieceKm * 1.5, c.scaleLatDeg)) c.reliefPending = true;
+    TerrainGpuChain chain;
+    bool relief = false;
+    if (!GenerateSurfaceWindowGPU(lat, lon, pieceKm, c.pieceRes, &chain, &relief, c.scaleLatDeg))
+        return false;
+    const Texture2D& t = chain.color[0].texture;
+    BeginTextureMode(c.target);
+    DrawTexturePro(t, Rectangle{ 0, 0, (float)t.width, -(float)t.height },
+                   Rectangle{ (float)(i * c.pieceRes), (float)((c.n - 1 - j) * c.pieceRes),
+                              (float)c.pieceRes, (float)c.pieceRes },
+                   Vector2{ 0, 0 }, 0.0f, WHITE);
+    EndTextureMode();
+    UnloadTerrainGpuChain(&chain);
+    const double ms = (GetTime() - t0) * 1000.0;
+    c.buildMs += ms;
+    c.longestMs = std::max(c.longestMs, ms);
+    c.next++;
+    if (c.Ready()) c.readyAt = GetTime();
+    return true;
+}
+
+void RenderManager::FreeSurfaceCanvas(SurfaceCanvas& c)
+{
+    if (c.target.id != 0) UnloadRenderTexture(c.target);
+    c = SurfaceCanvas{};
+}
+
+bool RenderManager::DiveStreams() const
+{
+    return !g_diveFailed && SurfaceGroundInUse() && TerrainChainOnGpu();
+}
+
+bool RenderManager::DiveMatches(const SurveyCursor& c, const SurveyDivePath& p) const
+{
+    const double e = 1e-3;
+    return dive.planned
+        && std::fabs(dive.windowLat - c.windowLatDeg) < 1e-9
+        && std::fabs(dive.windowLon - c.windowLonDeg) < 1e-9
+        && std::fabs(dive.path.z0 - p.z0) < 1e-4f && std::fabs(dive.path.z1 - p.z1) < 1e-4f
+        && std::fabs(dive.path.fromXKm - p.fromXKm) < e && std::fabs(dive.path.fromYKm - p.fromYKm) < e
+        && std::fabs(dive.path.targetXKm - p.targetXKm) < e
+        && std::fabs(dive.path.targetYKm - p.targetYKm) < e;
+}
+
+// Plan a dive's pictures (none is built yet).
+//
+// The zoom climbs by octaves (x8 from the district to the site is three):
+// at each octave's end the camera is somewhere on its path, and a picture
+// a quarter wider than the screen there, at the screen's resolution, is
+// the ground at that moment pixel for pixel. Built coarse to fine -- in
+// the order the dive needs them -- and drawn once sharper than what is
+// under them, each covers the screen as its octave ends, and the one
+// before it the rim until then. The last is the site's own window, the
+// one the rung would build on landing. About four site windows' work in
+// all, against the one built whole as the dive began.
+void RenderManager::PlanDive(const SurveyCursor& c, const SurveyDivePath& path, int w, int h)
+{
+    ReleaseDive();
+    if (!DiveStreams() || c.footprintKm <= 0.0 || c.windowSpanKm <= 0.0) return;
+    SurveyCursor dest = c;
+    dest.offsetXKm = path.targetXKm;
+    dest.offsetYKm = path.targetYKm;
+    double siteLat = 0.0, siteLon = 0.0;
+    SurveyCursorLatLon(dest, &siteLat, &siteLon);
+    if (std::fabs(siteLat) > 84.0) return;
+    dive.planned = true;
+    dive.path = path;
+    dive.windowLat = c.windowLatDeg;
+    dive.windowLon = c.windowLonDeg;
+    dive.siteLat = siteLat;
+    dive.siteLon = siteLon;
+    dive.siteSpanKm = WindowTextureSpanKm(c.footprintKm);
+    dive.gx = DiveEastWestScale(dest);
+    dive.startedAt = GetTime();
+
+    const float z0 = path.z0, z1 = path.z1;
+    const int res = TerrainGpuWindowRes(w);
+    const int octaves = (z1 > z0) ? std::max(1, (int)std::lround(std::log2(z1 / z0))) : 1;
+    for (int k = 1; k < octaves; k++)
+    {
+        const double e = (double)k / octaves;
+        const double zoom = z0 * std::pow(z1 / z0, e);
+        double camX = 0.0, camY = 0.0;
+        SurveyDiveCamAtZoom(path, (float)zoom, &camX, &camY);
+        const double sx = 1.0 + (1.0 / dive.gx - 1.0) * e;
+        const double pxPerKm = h * zoom / c.windowSpanKm;
+        // The screen there, in the destination's km, a quarter again so
+        // the feathered edge stays off it.
+        const double wKm = w / (pxPerKm * sx * dive.gx), hKm = h / pxPerKm;
+        const double span = 1.25 * std::max(wKm, hKm);
+        const int pres = (int)std::min({ span * pxPerKm * std::max(1.0, sx * dive.gx),
+                                         res * 1.25, 2048.0 });
+        SurveyCursor at = c;
+        at.offsetXKm = camX;
+        at.offsetYKm = camY;
+        double lat = 0.0, lon = 0.0;
+        SurveyCursorLatLon(at, &lat, &lon);
+        DivePicture p;
+        p.xKm = camX;
+        p.yKm = camY;
+        p.zoom = (float)zoom;
+        StartSurfaceCanvas(p.canvas, lat, lon, span, pres, 3, siteLat);
+        dive.pictures.push_back(p);
+    }
+    LunarPoint site;
+    site.latDeg = siteLat;
+    site.lonDeg = siteLon;
+    if (!CachedTerrainWindow(site, dive.siteSpanKm))
+    {
+        DivePicture p;
+        p.xKm = path.targetXKm;
+        p.yKm = path.targetYKm;
+        p.zoom = z1;
+        p.destination = true;
+        StartSurfaceCanvas(p.canvas, siteLat, siteLon, dive.siteSpanKm, res, 3, siteLat);
+        dive.pictures.push_back(p);
+    }
+}
+
+// The next piece, coarse to fine. False when there is nothing left. In
+// flight, a picture whose zoom the camera has passed is skipped: on a
+// machine too slow to keep up, the destination comes first.
+bool RenderManager::StepDive(float zoomNow)
+{
+    for (DivePicture& p : dive.pictures)
+    {
+        if (p.canvas.Ready()) continue;
+        if (!p.destination && p.zoom <= zoomNow) continue;
+        if (!StepSurfaceCanvas(p.canvas))
+        {
+            TraceLog(LOG_WARNING, "TERRAIN: dive: the surface did not build; none from now on");
+            g_diveFailed = true;
+            ReleaseDive();
+            return false;
+        }
+        pieceFrame = surveyFrame;
+        return true;
+    }
+    return false;
+}
+
+// On a window rung: once the pointer has rested on a cell a moment, the
+// dive a click there would fly is planned and built, a piece a frame,
+// in the frames the skirt leaves free. A move to another cell, a zoom or
+// a drag drops it.
+void RenderManager::PrepareDive(const SiteSelectionController& ctl, int w, int h)
+{
+    const double DIVE_REST_S = 0.4;
+    SurveyDivePath p;
+    const SurveyCursor* c = ctl.Cursor();
+    if (!DiveStreams() || !c || !ctl.NextDivePath(&p))
+    {
+        if (dive.planned && !dive.flying) ReleaseDive();
+        diveRestLat = 999.0;
+        return;
+    }
+    const double now = GetTime();
+    const double e = 1e-3;
+    const bool same = std::fabs(diveRestLat - c->windowLatDeg) < 1e-9
+        && std::fabs(diveRestLon - c->windowLonDeg) < 1e-9
+        && std::fabs(diveRestPath.z0 - p.z0) < 1e-4f
+        && std::fabs(diveRestPath.fromXKm - p.fromXKm) < e && std::fabs(diveRestPath.fromYKm - p.fromYKm) < e
+        && std::fabs(diveRestPath.targetXKm - p.targetXKm) < e
+        && std::fabs(diveRestPath.targetYKm - p.targetYKm) < e;
+    if (!same)
+    {
+        diveRestPath = p;
+        diveRestLat = c->windowLatDeg;
+        diveRestLon = c->windowLonDeg;
+        diveRestSince = now;
+        if (dive.planned && !DiveMatches(*c, p)) ReleaseDive();
+        return;
+    }
+    if (now - diveRestSince < DIVE_REST_S) return;
+    if (!DiveMatches(*c, p)) PlanDive(*c, p, w, h);
+    if (dive.planned && pieceFrame != surveyFrame) StepDive();
+}
+
+// A dive under way: the one planned at rest if it is this one, else
+// planned now; then a piece a frame.
+void RenderManager::UpdateDive(const SiteSelectionController& ctl, int w, int h)
+{
+    if (ctl.FlightKind() != 2) return;
+    if (ctl.FlightSerial() != dive.serial)
+    {
+        const SurveyCursor* c = ctl.Cursor();
+        const SurveyDivePath p = ctl.FlightPath();
+        if (c && !DiveMatches(*c, p)) PlanDive(*c, p, w, h);
+        dive.serial = ctl.FlightSerial();
+        dive.flying = dive.planned;
+        dive.flightStartedAt = GetTime();
+        dive.piecesBefore = 0;
+        for (const DivePicture& q : dive.pictures) dive.piecesBefore += q.canvas.next;
+    }
+    if (dive.planned) StepDive(ctl.FlightZoomK());
+}
+
+// Each picture where it lies, fading in as its texels grow from half a
+// screen pixel to 0.8 -- while the picture under it, an octave coarser,
+// magnifies from one pixel towards two. The destination's feathered edge
+// closes as it comes to fill the screen, so the last frame is the landing
+// rung's own picture, drawn as the rung draws it.
+void RenderManager::DrawDive(const SiteSelectionController& ctl, int w, int h,
+                             float pxPerKm, float sx)
+{
+    if (!dive.flying || dive.serial != ctl.FlightSerial() || dive.siteSpanKm <= 0.0f) return;
+    const double now = GetTime();
+    const float e = ctl.FlightProgress();
+    const double camX = ctl.FlightCamXKm(), camY = ctl.FlightCamYKm();
+    auto draw = [&](const Texture2D& tex, double spanKm, double xKm, double yKm,
+                    bool destination, double readyAt) {
+        const double m = spanKm / tex.height * pxPerKm;     // its texel, in screen pixels
+        const double fade = (readyAt < 0.0) ? 1.0
+                          : std::clamp((now - readyAt) / DIVE_FADE_S, 0.0, 1.0);
+        const float a = (float)(SmoothStep(0.5, 0.8, m) * fade);
+        if (a <= 0.0f) return;
+        const float pw = (float)(spanKm * dive.gx * pxPerKm * sx);
+        const float ph = (float)(spanKm * pxPerKm);
+        const float cx = w * 0.5f + (float)((xKm - camX) * pxPerKm * sx);
+        const float cy = h * 0.5f - (float)((yKm - camY) * pxPerKm);
+        float feather = 0.06f * std::min(pw, ph);
+        if (destination) feather *= (float)(1.0 - SmoothStep(0.75, 1.0, e));
+        DrawTextureFeathered(tex, Rectangle{ cx - pw * 0.5f, cy - ph * 0.5f, pw, ph },
+                             feather, a);
+    };
+    bool destination = false;
+    for (const DivePicture& p : dive.pictures)
+    {
+        if (!p.canvas.Ready()) continue;
+        draw(p.canvas.target.texture, p.canvas.spanKm, p.xKm, p.yKm, p.destination,
+             p.canvas.readyAt);
+        destination = destination || p.destination;
+    }
+    if (!destination)
+    {
+        // The site seen before: its window is in the cache already.
+        LunarPoint site;
+        site.latDeg = dive.siteLat;
+        site.lonDeg = dive.siteLon;
+        const Texture2D* tex = CachedTerrainWindow(site, dive.siteSpanKm);
+        if (tex) draw(*tex, dive.siteSpanKm, dive.path.targetXKm, dive.path.targetYKm,
+                      true, -1.0);
+    }
+}
+
+// Landed: the destination, finished now if the flight was too short for
+// it, goes into the cache under the rung's own window, so the rung binds
+// it this frame; the rest goes.
+void RenderManager::LandDive(const SiteSelectionController& ctl)
+{
+    const SurveyCursor* c = ctl.Cursor();
+    int pieces = 0, total = 0, count = 0;
+    double ms = 0.0, longest = 0.0;
+    for (DivePicture& p : dive.pictures)
+    {
+        pieces += p.canvas.next;
+        total += p.canvas.n * p.canvas.n;
+        ms += p.canvas.buildMs;
+        longest = std::max(longest, p.canvas.longestMs);
+        count++;
+    }
+    std::string landed = "the site's window was in the cache already";
+    for (DivePicture& p : dive.pictures)
+    {
+        if (!p.destination) continue;
+        const bool here = c && std::fabs(c->windowLatDeg - dive.siteLat) < 0.01
+                       && std::fabs(std::remainder(c->windowLonDeg - dive.siteLon, 360.0)) < 0.01
+                       && WindowTextureSpanKm(c->windowSpanKm) == dive.siteSpanKm;
+        if (!here)
+        {
+            landed = "landed elsewhere";
+            break;
+        }
+        const double t0 = GetTime();
+        const int before = p.canvas.next;
+        while (!p.canvas.Ready())
+        {
+            if (!StepSurfaceCanvas(p.canvas))
+            {
+                g_diveFailed = true;
+                break;
+            }
+        }
+        if (!p.canvas.Ready())
+        {
+            landed = "the surface failed";
+            break;
+        }
+        landed = (p.canvas.next > before)
+               ? std::string(TextFormat("%d pieces of the site finished on landing in %.0f ms",
+                                        p.canvas.next - before, (GetTime() - t0) * 1000.0))
+               : std::string("the site's own window built ahead of the landing");
+        LunarPoint here2;
+        here2.latDeg = c->windowLatDeg;
+        here2.lonDeg = c->windowLonDeg;
+        AdoptTerrainWindow(here2, dive.siteSpanKm, p.canvas.target, p.canvas.reliefPending,
+                           p.canvas.buildMs);
+        p.canvas.target = RenderTexture2D{};
+        break;
+    }
+    TraceLog(LOG_INFO, "TERRAIN: dive, %d pictures, %d pieces: %d before the click, %d in "
+             "flight; %.0f ms of work, longest piece %.0f ms, flight %.2f s; %s", count, total,
+             dive.piecesBefore, pieces - dive.piecesBefore, ms, longest,
+             GetTime() - dive.flightStartedAt, landed.c_str());
+    ReleaseDive();
+}
+
+void RenderManager::ReleaseDive()
+{
+    for (DivePicture& p : dive.pictures) FreeSurfaceCanvas(p.canvas);
+    dive.pictures.clear();
+    dive.planned = false;
+    dive.flying = false;
+}
+
 // While the ground is dragged, the picture built for the window slides
 // with it, and the edge it uncovers shows the globe beneath: the mosaic
 // the ground was made from, turned to the middle of the screen at the
@@ -1196,16 +1613,24 @@ void RenderManager::SurveyDrawFlight(const SiteSelectionController& ctl,
     {
         ClearBackground(BLACK);
         const SurveyCursor* c = ctl.Cursor();
+        UpdateDive(ctl, w, h);
         float zoomK = ctl.FlightZoomK();
         float pxPerKm = (float)h * zoomK / (float)c->windowSpanKm;
+        // Ease the frame east-west into the destination's projection: a
+        // window is widened by the cosine of its own latitude, so the
+        // landing rung's picture is narrower or wider than the same ground
+        // in this one's -- 3% for a cursor 100 km north at 30 degrees, 10%
+        // at 60 -- and the dive must land on it without a jump.
+        float sx = (float)(1.0 + (1.0 / DiveEastWestScale(*c) - 1.0) * ctl.FlightProgress());
         SurveyViewport vp;
-        vp.width = (float)h * zoomK;
+        vp.width = (float)h * zoomK * sx;
         vp.height = (float)h * zoomK;
-        float centreX = w * 0.5f - (float)ctl.FlightCamXKm() * pxPerKm;
+        float centreX = w * 0.5f - (float)ctl.FlightCamXKm() * pxPerKm * sx;
         float centreY = h * 0.5f + (float)ctl.FlightCamYKm() * pxPerKm;
         vp.x = centreX - vp.width * 0.5f;
         vp.y = centreY - vp.height * 0.5f;
-        SurveyDrawGround(*c, vp, zoomK, w, h);
+        SurveyDrawGround(*c, vp, zoomK, w, h, sx);
+        DrawDive(ctl, w, h, pxPerKm, sx);
     }
     // The strip stays put so the frame does not read as a different UI.
     int sh = SURVEY_STRIP_H, y = h - sh;

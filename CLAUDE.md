@@ -459,6 +459,15 @@ lat/lon at the photograph's tone (`LunarGlobeDetail`, `UpdateGlobeDetail`,
 `MatchGlobeDetail`: matched over 16 km cells, so it meets the globe round
 it without a step); the default style has
 no deep zoom, since the chain there read worse than the photograph.
+The dive from the district into the site streams it: a picture of the
+surface for each octave of the zoom, a quarter wider than the screen
+where the camera will be then, and last the site's own window -- built a
+piece a frame, coarse to fine, from the moment the pointer rests on a
+cell (`PlanDive`, `StepDive`, `SurfaceCanvas` in
+`rendermanager_survey.cpp`), each laid in where it lies as the camera
+passes, and the site's window handed to the terrain cache on landing
+(`AdoptTerrainWindow`), so the rung builds nothing and nothing swaps;
+`DiveStreams()` keeps the flow from asking for it whole as well.
 Prototype and numbers:
 `tools/onesurface/` (`one_surface`); plan: ROADMAP_IMMINENT.md, "The
 Ladder Overhaul".
