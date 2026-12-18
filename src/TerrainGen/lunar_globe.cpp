@@ -41,6 +41,9 @@ uniform float uLodBase;        // log2(mosaic texels per screen px), disc centre
 uniform sampler2D uDetail;     // the deep zoom's ground (LunarGlobeDetail)
 uniform float uDetailMix;      // 0: none
 uniform vec4  uDetailFrame;    // centre lat, lon (rad); radians to u, to v
+uniform sampler2D uDetailLow;  // it, averaged over cells
+uniform sampler2D uPhotoLow;   // the mosaic, averaged over the same cells
+uniform float uDetailMatch;    // 1: draw it at the photograph's tone
 #endif
 
 float hash21(vec2 p)
@@ -170,7 +173,17 @@ void main()
         if (edge > 0.0)
         {
             vec4 dt = textureLod(uDetail, duv, 0.0);
-            base = mix(base, dt.rgb, uDetailMix * dt.a * smoothstep(0.0, 0.03, edge));
+            vec3 ground = dt.rgb;
+            if (uDetailMatch > 0.5)
+            {
+                // Its light, at the photograph's tone above the cells'
+                // size and in the photograph's neutral grey.
+                const vec3 LUMA = vec3(0.299, 0.587, 0.114);
+                float dLow = dot(textureLod(uDetailLow, duv, 0.0).rgb, LUMA);
+                float pLow = textureLod(uPhotoLow, duv, 0.0).r;
+                ground = vec3(dot(dt.rgb, LUMA) * pLow / max(dLow, 0.02));
+            }
+            base = mix(base, ground, uDetailMix * dt.a * smoothstep(0.0, 0.03, edge));
         }
     }
 #endif
@@ -200,6 +213,7 @@ struct Globe
     int locTurn = -1, locSunDir = -1, locSunMix = -1, locLimb = -1, locStars = -1;
     int locTexSize = -1, locLodBase = -1;
     int locDetail = -1, locDetailMix = -1, locDetailFrame = -1;
+    int locDetailLow = -1, locPhotoLow = -1, locDetailMatch = -1;
 
     // Still until someone asks: a globe that drifts away from the
     // place a player just came back from loses it for them.
@@ -424,6 +438,9 @@ bool Init()
     g.locDetail = GetShaderLocation(g.shader, "uDetail");
     g.locDetailMix = GetShaderLocation(g.shader, "uDetailMix");
     g.locDetailFrame = GetShaderLocation(g.shader, "uDetailFrame");
+    g.locDetailLow = GetShaderLocation(g.shader, "uDetailLow");
+    g.locPhotoLow = GetShaderLocation(g.shader, "uPhotoLow");
+    g.locDetailMatch = GetShaderLocation(g.shader, "uDetailMatch");
 
     g.ok = true;
     return true;
@@ -501,6 +518,17 @@ void DrawLunarGlobeView(const OrbitalCamera& cam, int screenWidth, int screenHei
         detailMix = std::clamp(detail->mix, 0.0f, 1.0f);
         SetShaderValueTexture(g.shader, g.locDetail, detail->texture);
         SetShaderValue(g.shader, g.locDetailFrame, frame, SHADER_UNIFORM_VEC4);
+        // With the mosaic these are all four of the extra texture units
+        // raylib binds for one draw (RL_DEFAULT_BATCH_MAX_TEXTURE_UNITS):
+        // a fifth would be dropped without a word.
+        float match = (detail->low.id != 0 && detail->photoLow.id != 0
+                       && g.locDetailLow >= 0 && g.locPhotoLow >= 0) ? 1.0f : 0.0f;
+        if (match > 0.0f)
+        {
+            SetShaderValueTexture(g.shader, g.locDetailLow, detail->low);
+            SetShaderValueTexture(g.shader, g.locPhotoLow, detail->photoLow);
+        }
+        if (g.locDetailMatch >= 0) SetShaderValue(g.shader, g.locDetailMatch, &match, SHADER_UNIFORM_FLOAT);
     }
     if (g.locDetailMix >= 0) SetShaderValue(g.shader, g.locDetailMix, &detailMix, SHADER_UNIFORM_FLOAT);
 

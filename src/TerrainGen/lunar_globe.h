@@ -38,6 +38,11 @@ bool LunarGlobeReady();
 struct LunarGlobeDetail
 {
     Texture2D texture = {};
+    // The picture and the mosaic, each averaged over the same cells (a
+    // few tens of km): the picture is drawn at the photograph's tone at
+    // that scale, so it meets the globe round it without a step. Without
+    // them it is drawn as built.
+    Texture2D low = {}, photoLow = {};
     double latDeg = 0.0, lonDeg = 0.0;
     double widthKm = 0.0, heightKm = 0.0;
     double scaleLatDeg = 0.0;

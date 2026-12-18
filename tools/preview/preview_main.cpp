@@ -71,6 +71,10 @@ struct PreviewOptions
     float globeSun = -1.0f;    // <0 keeps the renderer's own default
     double globeSunLon = -35.0, globeSunLat = 8.0;
     bool globeMarks = false;   // crosshair known craters, to check the projection
+    // The deep zoom built for --globe, then drawn from this view: what a
+    // quick zoom or turn shows before the next build.
+    bool globeThen = false;
+    double thenLat = 0.0, thenLon = 0.0, thenZoom = 1.0;
     // The world-anchored sub-floor, for the WHOLE view rather than the raw
     // ground dump: the game's own callers pass no tuning, so --tune cannot
     // reach them and this switch is the only way to see a real view both ways.
@@ -122,6 +126,8 @@ static void PrintUsage()
         << "  --globe LAT,LON[,ZOOM]  orbital: fix the globe camera (stops the drift)\n"
         << "  --globe-sun MIX[,LON[,LAT]]  orbital: 0 flat mosaic .. 1 full terminator\n"
         << "  --globe-marks     orbital: crosshair known craters (projection check)\n"
+        << "  --globe-then LAT,LON,ZOOM  survey orbital: the deep zoom built at --globe,\n"
+        << "                    drawn from this view (a quick zoom before the rebuild)\n"
         << "  --pick <LAT,LON>  where the colony stands (default: 32.8,-15.6, Mare Imbrium)\n"
         << "  --tune <name>     terrain preset: baseline|silky|rough|rolling|\n"
         << "                    boulders|dramatic              (sect view)\n";
@@ -199,6 +205,16 @@ static bool ParseArgs(int argc, char** argv, PreviewOptions& options)
                 return false;
             }
             options.globeSun = (float)mix;
+        }
+        else if (arg == "--globe-then" && hasNext)
+        {
+            if (std::sscanf(argv[++i], "%lf,%lf,%lf", &options.thenLat,
+                            &options.thenLon, &options.thenZoom) < 3)
+            {
+                std::cerr << "--globe-then wants LAT,LON,ZOOM\n";
+                return false;
+            }
+            options.globeThen = true;
         }
         else if (arg == "--globe-marks")
         {
@@ -776,6 +792,18 @@ static int RenderGameView(const PreviewOptions& options)
         // Draw twice: the first frame lets fonts and textures settle.
         for (int frame = 0; frame < 2; frame++)
         {
+            if (frame == 1 && options.globeThen)
+            {
+                // Built on the first frame; moved for the second, which
+                // draws it and, the globe having just moved, builds none.
+                renderManager.SetGlobeDetailImmediate(false);
+                OrbitalCamera cam = GetOrbitalCamera();
+                cam.subLatDeg = options.thenLat;
+                cam.subLonDeg = options.thenLon;
+                cam.zoom = options.thenZoom;
+                SetOrbitalCamera(cam);
+                WaitTime(0.4);          // past the fade-in
+            }
             BeginDrawing();
             ClearBackground(BLACK);
 

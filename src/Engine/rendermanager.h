@@ -235,6 +235,8 @@ private:
     struct GlobeDetail
     {
         RenderTexture2D target = {};        // the canvas, north at v = 0
+        RenderTexture2D low = {};           // the canvas averaged over 32x32 cells
+        Texture2D photoLow = {};            // the mosaic averaged over the same cells
         double latDeg = 0.0, lonDeg = 0.0;  // its centre, and scale latitude
         double widthKm = 0.0, heightKm = 0.0;
         double kmPerTexel = 0.0;
@@ -248,6 +250,8 @@ private:
         double readyAt = -1.0;              // whole: when (the fade runs from it)
     };
     GlobeDetail globeShown, globeBuilding;
+    static void FreeGlobeDetail(GlobeDetail& d);
+    static void MatchGlobeDetail(GlobeDetail& d);
     double globeSeenLat = 999.0, globeSeenLon = 999.0, globeSeenZoom = 0.0;
     double globeStillSince = 0.0;
     bool globeDetailImmediate = false;

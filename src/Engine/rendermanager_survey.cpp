@@ -854,12 +854,109 @@ bool GlobeDetailGround()
 
 } // namespace
 
+void RenderManager::FreeGlobeDetail(GlobeDetail& d)
+{
+    if (d.target.id != 0) UnloadRenderTexture(d.target);
+    if (d.low.id != 0) UnloadRenderTexture(d.low);
+    if (d.photoLow.id != 0) UnloadTexture(d.photoLow);
+    d = GlobeDetail{};
+}
+
 void RenderManager::ReleaseGlobeDetail()
 {
-    if (globeShown.target.id != 0) UnloadRenderTexture(globeShown.target);
-    if (globeBuilding.target.id != 0) UnloadRenderTexture(globeBuilding.target);
-    globeShown = GlobeDetail{};
-    globeBuilding = GlobeDetail{};
+    FreeGlobeDetail(globeShown);
+    FreeGlobeDetail(globeBuilding);
+}
+
+// The surface is its own exposure and a warm grey; the globe is the
+// photograph, neutral and about a fifth brighter (0.78..0.89 the
+// photograph's light over one view, 2026-12-18). So the globe draws the
+// picture's light times the photograph's over the picture's, each
+// averaged over the same cells: at the cells' size and above the tone is
+// the photograph's, and only the detail below it the surface's. The
+// canvas is averaged by halving, which is exact -- a bilinear tap half
+// way between four texels -- where a mipmap would need a power of two
+// (raylib's ES2 build on WebGL2 makes none for any other size).
+void RenderManager::MatchGlobeDetail(GlobeDetail& d)
+{
+    const int HALVINGS = 5;                  // cells of 32 texels: ~16 km at x8
+    const int cw = d.target.texture.width >> HALVINGS, ch = d.target.texture.height >> HALVINGS;
+    if (cw < 1 || ch < 1) return;
+    RenderTexture2D src = d.target;
+    for (int k = 0; k < HALVINGS; k++)
+    {
+        const int hw = src.texture.width / 2, hh = src.texture.height / 2;
+        RenderTexture2D half = LoadRenderTexture(hw, hh);
+        if (half.id == 0) break;
+        SetTextureFilter(src.texture, TEXTURE_FILTER_BILINEAR);
+        BeginTextureMode(half);
+        ClearBackground(BLANK);
+        DrawTexturePro(src.texture, Rectangle{ 0, 0, (float)src.texture.width, -(float)src.texture.height },
+                       Rectangle{ 0, 0, (float)hw, (float)hh }, Vector2{ 0, 0 }, 0.0f, WHITE);
+        EndTextureMode();
+        if (src.id != d.target.id) UnloadRenderTexture(src);
+        src = half;
+    }
+    if (src.id == d.target.id || src.texture.width != cw || src.texture.height != ch)
+    {
+        if (src.id != d.target.id) UnloadRenderTexture(src);
+        return;
+    }
+    SetTextureFilter(src.texture, TEXTURE_FILTER_BILINEAR);
+    SetTextureWrap(src.texture, TEXTURE_WRAP_CLAMP);
+
+    // The mosaic over the same cells, from the decode the globe's own
+    // texture is: 8x8 bilinear taps a cell, row 0 the north, as the
+    // halved canvas's first row is.
+    const unsigned char* wac = nullptr;
+    int ww = 0, wh = 0;
+    if (!TerrainWacGrey(&wac, &ww, &wh) || !wac)
+    {
+        UnloadRenderTexture(src);
+        return;
+    }
+    const double cosLat = std::max(0.05, std::cos(d.latDeg * DEG2RAD));
+    auto at = [&](int x, int y)
+    {
+        x = ((x % ww) + ww) % ww;
+        y = std::clamp(y, 0, wh - 1);
+        return (double)wac[(size_t)y * ww + x];
+    };
+    Image img = GenImageColor(cw, ch, BLACK);
+    ImageFormat(&img, PIXELFORMAT_UNCOMPRESSED_GRAYSCALE);
+    unsigned char* out = (unsigned char*)img.data;
+    const int TAPS = 8;
+    for (int r = 0; r < ch; r++)
+    {
+        for (int c = 0; c < cw; c++)
+        {
+            double sum = 0.0;
+            for (int ty = 0; ty < TAPS; ty++)
+            {
+                const double v = (r + (ty + 0.5) / TAPS) / ch;
+                const double lat = d.latDeg + (0.5 - v) * d.heightKm / MOON_KM_PER_DEG;
+                const double fy = (90.0 - lat) / 180.0 * wh - 0.5;
+                const int y0 = (int)std::floor(fy);
+                const double sy = fy - y0;
+                for (int tx = 0; tx < TAPS; tx++)
+                {
+                    const double u = (c + (tx + 0.5) / TAPS) / cw;
+                    const double lon = d.lonDeg + (u - 0.5) * d.widthKm / (MOON_KM_PER_DEG * cosLat);
+                    const double fx = (lon + 180.0) / 360.0 * ww - 0.5;
+                    const int x0 = (int)std::floor(fx);
+                    const double sx = fx - x0;
+                    sum += (at(x0, y0) * (1.0 - sx) + at(x0 + 1, y0) * sx) * (1.0 - sy)
+                         + (at(x0, y0 + 1) * (1.0 - sx) + at(x0 + 1, y0 + 1) * sx) * sy;
+                }
+            }
+            out[(size_t)r * cw + c] = (unsigned char)std::clamp(std::lround(sum / (TAPS * TAPS)), 0L, 255L);
+        }
+    }
+    d.photoLow = LoadTextureFromImage(img);
+    UnloadImage(img);
+    SetTextureFilter(d.photoLow, TEXTURE_FILTER_BILINEAR);
+    SetTextureWrap(d.photoLow, TEXTURE_WRAP_CLAMP);
+    d.low = src;
 }
 
 // Watch the globe; once it has been still for a moment at a zoom past the
@@ -879,11 +976,7 @@ void RenderManager::UpdateGlobeDetail(int w, int h)
         globeSeenZoom = cam.zoom;
         globeStillSince = now;
         // A build under way is for a view that is gone.
-        if (globeBuilding.target.id != 0 && !globeDetailImmediate)
-        {
-            UnloadRenderTexture(globeBuilding.target);
-            globeBuilding = GlobeDetail{};
-        }
+        if (globeBuilding.target.id != 0 && !globeDetailImmediate) FreeGlobeDetail(globeBuilding);
     }
     const double kmPerPx = GlobeKmPerPx(cam.zoom, w, h);
     if (GlobeDetailWanted(kmPerPx) <= 0.0) return;
@@ -928,8 +1021,7 @@ void RenderManager::UpdateGlobeDetail(int w, int h)
 
 void RenderManager::StartGlobeDetail(double latDeg, double lonDeg, double kmPerPx, int w, int h)
 {
-    if (globeBuilding.target.id != 0) UnloadRenderTexture(globeBuilding.target);
-    globeBuilding = GlobeDetail{};
+    FreeGlobeDetail(globeBuilding);
     GlobeDetail d;
     d.latDeg = latDeg;
     d.lonDeg = lonDeg;
@@ -948,7 +1040,8 @@ void RenderManager::StartGlobeDetail(double latDeg, double lonDeg, double kmPerP
     d.rows = std::max(1, (int)std::ceil(hKm / d.pieceKm - 1e-6));
     d.widthKm = d.cols * d.pieceKm;
     d.heightKm = d.rows * d.pieceKm;
-    d.pieceRes = std::max(64, (int)std::lround(res * d.pieceKm / wKm) / 8 * 8);
+    // A multiple of 32, so the canvas halves exactly (MatchGlobeDetail).
+    d.pieceRes = std::max(64, (int)std::lround(res * d.pieceKm / wKm / 32.0) * 32);
     d.kmPerTexel = d.pieceKm / d.pieceRes;
     d.target = LoadRenderTexture(d.cols * d.pieceRes, d.rows * d.pieceRes);
     if (d.target.id == 0) return;
@@ -998,8 +1091,7 @@ void RenderManager::StepGlobeDetail()
         {
             TraceLog(LOG_WARNING, "TERRAIN: globe deep zoom: the surface did not build; none from now on");
             g_globeDetailFailed = true;
-            UnloadRenderTexture(d.target);
-            d = GlobeDetail{};
+            FreeGlobeDetail(d);
             return;
         }
         if (!settled) d.reliefPending = true;
@@ -1022,16 +1114,20 @@ void RenderManager::StepGlobeDetail()
     }
     if (d.next < total) return;
 
+    const double tm = GetTime();
+    MatchGlobeDetail(d);
+    const double matchMs = (GetTime() - tm) * 1000.0;
     d.readyAt = GetTime();
     // Taking over from a picture already in view, it swaps in: fading
     // from nothing would show the mosaic for a moment between the two.
     if (globeShown.target.id != 0 && globeShown.readyAt >= 0.0)
         d.readyAt -= GLOBE_DETAIL_FADE_S;
     TraceLog(LOG_INFO, "TERRAIN: globe deep zoom, %.0f x %.0f km, one surface in %d pieces "
-             "of %d px, %.0f ms over %.2f s, longest piece %.0f ms%s",
+             "of %d px, %.0f ms over %.2f s, longest piece %.0f ms, tone %s in %.0f ms%s",
              d.widthKm, d.heightKm, total, d.pieceRes, d.buildMs, GetTime() - d.startedAt,
-             d.longestMs, d.reliefPending ? ", relief to come" : "");
-    if (globeShown.target.id != 0) UnloadRenderTexture(globeShown.target);
+             d.longestMs, d.low.id != 0 ? "matched" : "NOT matched", matchMs,
+             d.reliefPending ? ", relief to come" : "");
+    FreeGlobeDetail(globeShown);
     globeShown = d;
     globeBuilding = GlobeDetail{};
 }
@@ -1051,6 +1147,8 @@ bool RenderManager::CurrentGlobeDetail(int w, int h, LunarGlobeDetail* out)
     const double mix = GlobeDetailWanted(kmPerPx) * fade * fine;
     if (mix <= 0.0) return false;
     out->texture = d.target.texture;
+    out->low = d.low.texture;
+    out->photoLow = d.photoLow;
     out->latDeg = d.latDeg;
     out->lonDeg = d.lonDeg;
     out->widthKm = d.widthKm;

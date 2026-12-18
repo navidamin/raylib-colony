@@ -154,9 +154,16 @@ phase numbers (not the project's):
   piece's mosaic is sampled at 0.5 km, not a fixed 1024 px: 85 of a
   piece's 100 ms went there). The default ground style gets none: built
   with the chain, supersampled or with its regolith off, it read worse
-  than the photograph (stipple, the rilles lost). Open: the photograph
-  is lighter than the surface, so the edge a drag uncovers shows a step
-  until the rebuild.
+  than the photograph (stipple, the rilles lost).
+- Fixed 2026-12-18, fourth playtest: zoomed out quickly, the deep zoom
+  read as a darker, browner rectangle on the globe -- the surface is its
+  own exposure and a warm grey, 0.83x the photograph's light. The globe
+  now draws its light at the photograph's tone, matched over 16 km cells
+  (the canvas averaged by exact halvings, the mosaic over the same cells;
+  `MatchGlobeDetail`, 9-13 ms in a browser, once a build), and neutral:
+  0.998x the photograph over the view, and the edge a zoom-out or a drag
+  uncovers changes in sharpness only. `colony_preview --globe-then`
+  draws a deep zoom built at `--globe` from another view, to see it.
 - Open: relief holes (a missing DTM) read as smooth rectangles -- the
   builder should record coverage so the surface synthesizes the missing
   band there; the relief tiles' JPEG blocks; the clasts, grit and mottle of
