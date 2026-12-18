@@ -628,7 +628,11 @@ void SurveyDiveCamAtZoom(const SurveyDivePath& p, float zoom, double* camXKm, do
 
 void SiteSelectionController::AdvanceFlight(float dt)
 {
-    if (dt <= 0.0f || dt > 0.25f) dt = 1.0f / 60.0f;   // first frame, or a stall
+    // A stalled frame moves the flight on a tenth of a second at most:
+    // reset to a 60th, a machine that draws a frame a second (a software
+    // rasteriser building the dive's ground) flew one dive for minutes.
+    if (dt <= 0.0f) dt = 1.0f / 60.0f;                  // the first frame
+    dt = std::min(dt, 0.1f);
     flight.t += dt / flight.seconds;
     float t = std::clamp(flight.t, 0.0f, 1.0f);
     float e = t * t * (3.0f - 2.0f * t);               // smoothstep

@@ -188,7 +188,9 @@ try {
   }
   const before = log.length;
   await tap(0.50, 0.50);                                  // descend to the site
-  const end = deadline(240000);
+  // The game's site window is logged when the dive lands (it is built on
+  // the way down): under a software rasteriser, a minute or more.
+  const end = deadline(game ? 420000 : 240000);
   let site = null;
   while (!site && Date.now() < end) {
     site = log.slice(before).find(l => built.test(l) && spanOf(l) < 100);
