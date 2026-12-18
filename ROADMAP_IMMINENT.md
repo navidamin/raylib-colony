@@ -69,7 +69,7 @@ phase numbers (not the project's):
 |---|---|---|
 | 0 | Quick fixes (below) | ✅ done 2026-12-17 |
 | 1 | One surface for the whole Moon: tiles where every pixel depends only on place and scale; one height model (LOLA + Kaguya + synthetic below 237 m), one albedo, one sun | ✅ the game's default ground since 2026-12-18 |
-| 2 | Motion: every change a camera flight over that surface, detail streamed coarse to fine, no stalls; eased zoom, pinch, momentum | in progress: the dive streams (2026-12-18) |
+| 2 | Motion: every change a camera flight over that surface, detail streamed coarse to fine, no stalls; eased zoom, pinch, momentum | in progress: the dive streams, Esc flies back up (2026-12-18) |
 | 3 | One UI system: shared tokens with the unit screens, motion, labels by zoom, a name for every place | alongside 1-2 |
 | 4 | Site selection as a map: layers on the ground, the verdict on the ground, compare sites, a founding moment | after 2 |
 | 5 | Colony and Sect views on the same surface; the domeforge Sect view merged | last |
@@ -208,6 +208,21 @@ one frame; (5) eased wheel zoom, pinch, momentum.
   software renderers take seconds a piece; the log line `TERRAIN: dive`
   says how many pieces were built before the click and in flight, and the
   longest.
+- Done 2026-12-18, slice 2: Esc from the site flies back up to the
+  district instead of jumping. The controller ascends at once and flies
+  the dive backwards over the district (flight kind 3, from where the
+  site's view was, zoomed and moved as the player left it, to the
+  district framed as it arrives); its first frame is the site's last
+  (measured: 0.04 of 255 apart). The dive's own pictures are kept while
+  the player is on that site and serve the way up, finest first -- the
+  walk: 0 pieces built in flight -- and a second dive into the same cell
+  builds nothing at all. After a drag at the site the district is
+  re-centred, so new pictures are built in flight (18 pieces) and the
+  district itself whole in the first frame (the drag hitch slice 4
+  removes). On the chain's ground the site's own picture still shrinks
+  into the district rather than vanishing. `lunar_map` cannot draw the
+  flight and stays instant (`SetAscentFlies`). The district-to-globe Esc
+  is still instant: slice 3.
 
 ## Recent Completions (2026-09-24)
 

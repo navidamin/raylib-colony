@@ -156,7 +156,9 @@ public:
     // ---- flights ----------------------------------------------------------
     bool FlightActive() const { return flight.active; }
     // 1 = leaving the globe (the orbital camera is driven directly),
-    // 2 = diving into the cursor on a window rung.
+    // 2 = diving into the cursor on a window rung,
+    // 3 = flying back up out of the rung just left (Esc): the dive run
+    //     backwards, on the rung it lands on.
     int FlightKind() const { return flight.kind; }
     float FlightT() const { return flight.t; }
     // For kind 2: how far past the rung's window the camera has pushed
@@ -164,9 +166,12 @@ public:
     float FlightZoomK() const { return flight.zoomK; }
     double FlightCamXKm() const { return flight.camXKm; }
     double FlightCamYKm() const { return flight.camYKm; }
-    // Kind 2's whole path (SurveyDivePath), for drawing ahead of it.
+    // Kind 2's whole path (SurveyDivePath), for drawing ahead of it. Kind
+    // 3 flies the same kind of path the other way: z1 is where it starts
+    // (the rung left, in this rung's zoom) and z0 = 1 where it lands.
     SurveyDivePath FlightPath() const;
-    // How far along kind 2's zoom is, 0..1 in log zoom.
+    // How far along the path's zoom the camera is, 0..1 in log zoom: kind
+    // 2 climbs from 0 to 1, kind 3 falls from 1 to 0.
     float FlightProgress() const { return SurveyDiveProgressAt(FlightPath(), flight.zoomK); }
     // Counts the flights begun, so a drawer can tell a new one.
     int FlightSerial() const { return flightSerial; }
@@ -175,6 +180,10 @@ public:
     bool NextDivePath(SurveyDivePath* out) const;
     // The flight ended this frame and the rung changed underneath it.
     bool LandedThisFrame() const { return landed; }
+    // Esc out of a window rung flies back up (kind 3) instead of jumping.
+    // Off by default: a drawer must be able to draw kind 3 (the game's
+    // can; lunar_map's cannot, and stays instant).
+    void SetAscentFlies(bool on) { ascentFlies = on; }
     // Commit changed the rung this frame (including a reset).
     bool RungChangedThisFrame() const { return rungChanged; }
 
@@ -204,6 +213,7 @@ private:
     void BeginGlobeDescent(double targetLat, double targetLon, double districtKm);
     void BeginDescentZoom(double targetXKm, double targetYKm,
                           double fromSpanKm, double toSpanKm);
+    void BeginAscentZoom(float fromZoomK, double fromXKm, double fromYKm);
     void AdvanceFlight(float dt);
     void LandFlight();
     void ArriveAtRung();
@@ -244,6 +254,7 @@ private:
 
     Flight flight;
     int flightSerial = 0;
+    bool ascentFlies = false;
     bool landed = false;
     bool rungChanged = false;
 

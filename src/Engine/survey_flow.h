@@ -35,6 +35,9 @@ class RenderManager;
 class SurveyFlow
 {
 public:
+    // The game draws the flight back up out of a rung (Esc), so it flies.
+    SurveyFlow() { ctl.SetAscentFlies(true); }
+
     struct Frame
     {
         bool rungChanged = false;        // sync the view to Controller().Level()

@@ -259,7 +259,9 @@ DEM only judges. Claims inside the polar cap
 (`SITE_POLAR_FRAME_LAT_DEG`) are refused until a tangent-plane frame
 exists (plan D7). Levels 2 and 3 can be dragged: the view slides, the
 release moves the window there (and the region card re-labels across a
-border), and Esc comes back up centred where the view is. The old grid
+border), and Esc comes back up centred where the view is -- from the
+site, flying (`BeginAscentZoom`, flight kind 3: the dive backwards; the
+game turns it on with `SetAscentFlies`, `lunar_map` stays instant). The old grid
 picker (`View::SITE_SELECTION`) and the 100 km Planet view are gone.
 - Each place is classified with a `SiteArchetype` (MARE_INDUSTRIAL, HIGHLAND_CONSTRUCTION, POLAR_VOLATILE, KREEP_SCIENTIFIC, LAVA_TUBE, MIXED) from its region's real composition
 - `FoundSect(point)` refuses a sect inside another colony's territory, closer than `SECT_MIN_SPACING_KM` to any sect, or with its footprint outside the `COLONY_WINDOW_KM` window
@@ -467,7 +469,11 @@ cell (`PlanDive`, `StepDive`, `SurfaceCanvas` in
 `rendermanager_survey.cpp`), each laid in where it lies as the camera
 passes, and the site's window handed to the terrain cache on landing
 (`AdoptTerrainWindow`), so the rung builds nothing and nothing swaps;
-`DiveStreams()` keeps the flow from asking for it whole as well.
+`DiveStreams()` keeps the flow from asking for it whole as well. The
+other pictures stay while the player is on that site, and Esc flies back
+up through them, finest first (`DiveCovers` decides whether they still
+fit the way up; after a drag at the site they do not, and new ones are
+built in flight).
 Prototype and numbers:
 `tools/onesurface/` (`one_surface`); plan: ROADMAP_IMMINENT.md, "The
 Ladder Overhaul".

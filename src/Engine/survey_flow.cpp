@@ -167,7 +167,9 @@ SurveyFlow::Frame SurveyFlow::EndFrame(RenderManager& rm)
 
     if (ctl.Commit()) f.rungChanged = true;
 
-    if (ctl.FlightActive())
+    // The flight back up lands on the rung it ascended to, whose window
+    // is drawn as it flies.
+    if (ctl.FlightActive() && ctl.FlightKind() != 3)
     {
         // Have the destination's ground building while the flight hides
         // the cost.

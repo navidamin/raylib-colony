@@ -127,9 +127,10 @@ static ViewNotes NotesForView(int level, bool hasColony)
                     {"OK",   "  snaps to a 25 km grid; click descends."},
                     {"OK",   "The dive streams the ground ahead of it, a"},
                     {"OK",   "  picture an octave, from when the pointer"},
-                    {"OK",   "  rests; it lands on the site's own picture."},
-                    {"GAP",  "DRAG release rebuilds the window in one frame;"},
-                    {"GAP",  "  Esc jumps back up (phase 2, next)."},
+                    {"OK",   "  rests; Esc at the site flies back up"},
+                    {"OK",   "  through them."},
+                    {"GAP",  "DRAG release rebuilds the window in one frame"},
+                    {"GAP",  "  (phase 2, next)."},
                 }};
         if (GetDistrictStyle() == DistrictStyle::SUPERSAMPLED)
             return {
@@ -532,6 +533,18 @@ static bool StepAt(ViewTestContext& ctx, double lat, double lon, bool click, boo
     return true;
 }
 
+// Esc, live: the flight back up the game flies.
+static void StepEscape(ViewTestContext& ctx)
+{
+    SurveyInput in = SurveyScript::Base(Vector2{ VT_WIDTH * 0.5f, VT_HEIGHT * 0.5f });
+    in.escape = true;
+    in.instant = false;
+    in.dt = 1.0f / 60.0f;
+    ctx.flow.BeginFrame(in, VT_WIDTH, VT_HEIGHT, ctx.game->GetColonies());
+    ctx.surveyFrame = true;
+    DrawFrame(ctx);
+}
+
 // Fly the flight the last click began, at 60 Hz, shooting frames at 25,
 // 50 and 80 % so the approach can be judged: the target should fall
 // straight to the centre, not swing out and back.
@@ -587,7 +600,21 @@ static bool ScriptedFounding(ViewTestContext& ctx, double lat, double lon, bool 
     if (ctx.flow.Controller().Level() != 2) return false;
 
     StepAt(ctx, target.latDeg, target.lonDeg, false);
-    if (shots) Shot(ctx, "site");
+    if (shots)
+    {
+        Shot(ctx, "site");
+        // Esc flies back up through the dive's own pictures, and a second
+        // dive into the same cell has them all.
+        StepEscape(ctx);
+        Fly(ctx, "flight3", true);
+        if (ctx.flow.Controller().Level() != 1) return false;
+        StepAt(ctx, target.latDeg, target.lonDeg, false);
+        Shot(ctx, "district_back");
+        StepAt(ctx, target.latDeg, target.lonDeg, true, false);
+        Fly(ctx, "flight2b", false);
+        if (ctx.flow.Controller().Level() != 2) return false;
+        StepAt(ctx, target.latDeg, target.lonDeg, false);
+    }
     bool green = ctx.flow.Controller().HaveVerdict() && ctx.flow.Controller().Verdict().allowed;
     StepAt(ctx, target.latDeg, target.lonDeg, true);        // found
     if (!green || ctx.game->GetCurrentColony() == nullptr)

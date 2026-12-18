@@ -1317,11 +1317,11 @@ void RenderManager::PlanDive(const SurveyCursor& c, const SurveyDivePath& path, 
 {
     ReleaseDive();
     if (!DiveStreams() || c.footprintKm <= 0.0 || c.windowSpanKm <= 0.0) return;
-    SurveyCursor dest = c;
-    dest.offsetXKm = path.targetXKm;
-    dest.offsetYKm = path.targetYKm;
+    // The site is the cursor's cell: where a dive lands, and where the
+    // flight back up starts from (its path's target is the view there,
+    // which a zoom at the site may have moved off the cell's centre).
     double siteLat = 0.0, siteLon = 0.0;
-    SurveyCursorLatLon(dest, &siteLat, &siteLon);
+    SurveyCursorLatLon(c, &siteLat, &siteLon);
     if (std::fabs(siteLat) > 84.0) return;
     dive.planned = true;
     dive.path = path;
@@ -1329,8 +1329,10 @@ void RenderManager::PlanDive(const SurveyCursor& c, const SurveyDivePath& path, 
     dive.windowLon = c.windowLonDeg;
     dive.siteLat = siteLat;
     dive.siteLon = siteLon;
+    dive.siteXKm = c.offsetXKm;
+    dive.siteYKm = c.offsetYKm;
     dive.siteSpanKm = WindowTextureSpanKm(c.footprintKm);
-    dive.gx = DiveEastWestScale(dest);
+    dive.gx = DiveEastWestScale(c);
     dive.startedAt = GetTime();
 
     const float z0 = path.z0, z1 = path.z1;
@@ -1368,24 +1370,29 @@ void RenderManager::PlanDive(const SurveyCursor& c, const SurveyDivePath& path, 
     if (!CachedTerrainWindow(site, dive.siteSpanKm))
     {
         DivePicture p;
-        p.xKm = path.targetXKm;
-        p.yKm = path.targetYKm;
-        p.zoom = z1;
+        p.xKm = dive.siteXKm;
+        p.yKm = dive.siteYKm;
+        p.zoom = (float)(c.windowSpanKm / c.footprintKm);
         p.destination = true;
         StartSurfaceCanvas(p.canvas, siteLat, siteLon, dive.siteSpanKm, res, 3, siteLat);
         dive.pictures.push_back(p);
     }
 }
 
-// The next piece, coarse to fine. False when there is nothing left. In
-// flight, a picture whose zoom the camera has passed is skipped: on a
-// machine too slow to keep up, the destination comes first.
-bool RenderManager::StepDive(float zoomNow)
+// The next piece, coarse to fine -- fine to coarse flying back up. False
+// when there is nothing left. In flight, a picture whose zoom the camera
+// has passed is skipped: on a machine too slow to keep up, a dive's
+// destination comes first; on the way up, one already fading out (its
+// texels under 0.8 of a pixel) is not worth a piece.
+bool RenderManager::StepDive(float zoomNow, bool ascending)
 {
-    for (DivePicture& p : dive.pictures)
+    const int count = (int)dive.pictures.size();
+    for (int i = 0; i < count; i++)
     {
+        DivePicture& p = dive.pictures[ascending ? count - 1 - i : i];
         if (p.canvas.Ready()) continue;
-        if (!p.destination && p.zoom <= zoomNow) continue;
+        if (ascending ? (p.zoom * 0.8f > zoomNow)
+                      : (!p.destination && p.zoom <= zoomNow)) continue;
         if (!StepSurfaceCanvas(p.canvas))
         {
             TraceLog(LOG_WARNING, "TERRAIN: dive: the surface did not build; none from now on");
@@ -1410,7 +1417,12 @@ void RenderManager::PrepareDive(const SiteSelectionController& ctl, int w, int h
     const SurveyCursor* c = ctl.Cursor();
     if (!DiveStreams() || !c || !ctl.NextDivePath(&p))
     {
-        if (dive.planned && !dive.flying) ReleaseDive();
+        // A landed dive stays for the way back up while its site is the
+        // rung on screen; a drag there moves the window and lets it go.
+        const bool site = dive.kept && ctl.AtSiteRung() && c
+            && std::fabs(c->windowLatDeg - dive.siteLat) < 0.01
+            && std::fabs(std::remainder(c->windowLonDeg - dive.siteLon, 360.0)) < 0.01;
+        if (dive.planned && !dive.flying && !site) ReleaseDive();
         diveRestLat = 999.0;
         return;
     }
@@ -1440,19 +1452,53 @@ void RenderManager::PrepareDive(const SiteSelectionController& ctl, int w, int h
 // planned now; then a piece a frame.
 void RenderManager::UpdateDive(const SiteSelectionController& ctl, int w, int h)
 {
-    if (ctl.FlightKind() != 2) return;
+    const int kind = ctl.FlightKind();
+    if (kind != 2 && kind != 3) return;
     if (ctl.FlightSerial() != dive.serial)
     {
         const SurveyCursor* c = ctl.Cursor();
         const SurveyDivePath p = ctl.FlightPath();
-        if (c && !DiveMatches(*c, p)) PlanDive(*c, p, w, h);
+        // A dive's own pictures serve the way back up, and the way back
+        // up's a second dive into the same cell, wherever they still cover
+        // the screen along the path.
+        if (c && !DiveMatches(*c, p) && !DiveCovers(*c, p, w, h)) PlanDive(*c, p, w, h);
         dive.serial = ctl.FlightSerial();
         dive.flying = dive.planned;
+        dive.ascending = (kind == 3);
+        dive.kept = false;
         dive.flightStartedAt = GetTime();
         dive.piecesBefore = 0;
         for (const DivePicture& q : dive.pictures) dive.piecesBefore += q.canvas.next;
     }
-    if (dive.planned) StepDive(ctl.FlightZoomK());
+    if (dive.planned) StepDive(ctl.FlightZoomK(), dive.ascending);
+}
+
+// Whether the pictures planned already are good for this path too: over
+// the same window and cell, each covering the screen where the path's
+// camera is at its zoom, inside its feathered edge.
+bool RenderManager::DiveCovers(const SurveyCursor& c, const SurveyDivePath& p, int w, int h) const
+{
+    if (!dive.planned || dive.pictures.empty()
+        || std::fabs(dive.windowLat - c.windowLatDeg) > 1e-9
+        || std::fabs(dive.windowLon - c.windowLonDeg) > 1e-9
+        || std::fabs(dive.siteXKm - c.offsetXKm) > 1e-3
+        || std::fabs(dive.siteYKm - c.offsetYKm) > 1e-3)
+        return false;
+    for (const DivePicture& q : dive.pictures)
+    {
+        if (q.destination) continue;
+        if (q.zoom < p.z0 || q.zoom > p.z1) continue;      // off this path: not drawn on it
+        double camX = 0.0, camY = 0.0;
+        SurveyDiveCamAtZoom(p, q.zoom, &camX, &camY);
+        const double e = SurveyDiveProgressAt(p, q.zoom);
+        const double sx = 1.0 + (1.0 / dive.gx - 1.0) * e;
+        const double pxPerKm = h * q.zoom / c.windowSpanKm;
+        const double span = q.canvas.spanKm, edge = 0.06 * span;
+        if (std::fabs(camX - q.xKm) + w * 0.5 / (pxPerKm * sx) > span * dive.gx * 0.5 - edge
+            || std::fabs(camY - q.yKm) + h * 0.5 / pxPerKm > span * 0.5 - edge)
+            return false;
+    }
+    return true;
 }
 
 // Each picture where it lies, fading in as its texels grow from half a
@@ -1463,7 +1509,26 @@ void RenderManager::UpdateDive(const SiteSelectionController& ctl, int w, int h)
 void RenderManager::DrawDive(const SiteSelectionController& ctl, int w, int h,
                              float pxPerKm, float sx)
 {
-    if (!dive.flying || dive.serial != ctl.FlightSerial() || dive.siteSpanKm <= 0.0f) return;
+    // Not streamed (the chain's ground, or the surface failed): no
+    // pictures, but the site's window, where the cache has it -- the one
+    // just left, flying back up -- is still the sharpest ground there is.
+    const bool streamed = dive.flying && dive.serial == ctl.FlightSerial()
+                       && dive.siteSpanKm > 0.0f;
+    const SurveyCursor* c = ctl.Cursor();
+    double gx = dive.gx, siteX = dive.siteXKm, siteY = dive.siteYKm;
+    LunarPoint site;
+    site.latDeg = dive.siteLat;
+    site.lonDeg = dive.siteLon;
+    float siteSpanKm = dive.siteSpanKm;
+    if (!streamed)
+    {
+        if (!c || c->footprintKm <= 0.0) return;
+        SurveyCursorLatLon(*c, &site.latDeg, &site.lonDeg);
+        gx = DiveEastWestScale(*c);
+        siteX = c->offsetXKm;
+        siteY = c->offsetYKm;
+        siteSpanKm = WindowTextureSpanKm(c->footprintKm);
+    }
     const double now = GetTime();
     const float e = ctl.FlightProgress();
     const double camX = ctl.FlightCamXKm(), camY = ctl.FlightCamYKm();
@@ -1474,7 +1539,7 @@ void RenderManager::DrawDive(const SiteSelectionController& ctl, int w, int h,
                           : std::clamp((now - readyAt) / DIVE_FADE_S, 0.0, 1.0);
         const float a = (float)(SmoothStep(0.5, 0.8, m) * fade);
         if (a <= 0.0f) return;
-        const float pw = (float)(spanKm * dive.gx * pxPerKm * sx);
+        const float pw = (float)(spanKm * gx * pxPerKm * sx);
         const float ph = (float)(spanKm * pxPerKm);
         const float cx = w * 0.5f + (float)((xKm - camX) * pxPerKm * sx);
         const float cy = h * 0.5f - (float)((yKm - camY) * pxPerKm);
@@ -1484,22 +1549,21 @@ void RenderManager::DrawDive(const SiteSelectionController& ctl, int w, int h,
                              feather, a);
     };
     bool destination = false;
-    for (const DivePicture& p : dive.pictures)
+    if (streamed)
     {
-        if (!p.canvas.Ready()) continue;
-        draw(p.canvas.target.texture, p.canvas.spanKm, p.xKm, p.yKm, p.destination,
-             p.canvas.readyAt);
-        destination = destination || p.destination;
+        for (const DivePicture& p : dive.pictures)
+        {
+            if (!p.canvas.Ready()) continue;
+            draw(p.canvas.target.texture, p.canvas.spanKm, p.xKm, p.yKm, p.destination,
+                 p.canvas.readyAt);
+            destination = destination || p.destination;
+        }
     }
     if (!destination)
     {
         // The site seen before: its window is in the cache already.
-        LunarPoint site;
-        site.latDeg = dive.siteLat;
-        site.lonDeg = dive.siteLon;
-        const Texture2D* tex = CachedTerrainWindow(site, dive.siteSpanKm);
-        if (tex) draw(*tex, dive.siteSpanKm, dive.path.targetXKm, dive.path.targetYKm,
-                      true, -1.0);
+        const Texture2D* tex = CachedTerrainWindow(site, siteSpanKm);
+        if (tex) draw(*tex, siteSpanKm, siteX, siteY, true, -1.0);
     }
 }
 
@@ -1509,6 +1573,27 @@ void RenderManager::DrawDive(const SiteSelectionController& ctl, int w, int h,
 void RenderManager::LandDive(const SiteSelectionController& ctl)
 {
     const SurveyCursor* c = ctl.Cursor();
+    if (dive.ascending)
+    {
+        // Back on the rung the dive left, framed as it arrives: the
+        // pictures are that dive's again, should the pointer rest on the
+        // same cell.
+        int pieces = 0;
+        for (const DivePicture& p : dive.pictures) pieces += p.canvas.next;
+        TraceLog(LOG_INFO, "TERRAIN: back up, %d pictures, %d pieces built in flight, "
+                 "flight %.2f s", (int)dive.pictures.size(), pieces - dive.piecesBefore,
+                 GetTime() - dive.flightStartedAt);
+        dive.flying = false;
+        dive.ascending = false;
+        dive.path = SurveyDivePath{};
+        if (c && c->footprintKm > 0.0)
+        {
+            dive.path.z1 = (float)(c->windowSpanKm / c->footprintKm);
+            dive.path.targetXKm = dive.siteXKm;
+            dive.path.targetYKm = dive.siteYKm;
+        }
+        return;
+    }
     int pieces = 0, total = 0, count = 0;
     double ms = 0.0, longest = 0.0;
     for (DivePicture& p : dive.pictures)
@@ -1562,7 +1647,20 @@ void RenderManager::LandDive(const SiteSelectionController& ctl)
              "flight; %.0f ms of work, longest piece %.0f ms, flight %.2f s; %s", count, total,
              dive.piecesBefore, pieces - dive.piecesBefore, ms, longest,
              GetTime() - dive.flightStartedAt, landed.c_str());
-    ReleaseDive();
+    // The rest stay for the way back up; the destination is the cache's
+    // now (or was never built, landing elsewhere).
+    for (size_t i = 0; i < dive.pictures.size();)
+    {
+        if (dive.pictures[i].destination)
+        {
+            FreeSurfaceCanvas(dive.pictures[i].canvas);
+            dive.pictures.erase(dive.pictures.begin() + i);
+        }
+        else i++;
+    }
+    dive.flying = false;
+    dive.kept = !dive.pictures.empty();
+    if (!dive.kept) ReleaseDive();
 }
 
 void RenderManager::ReleaseDive()
@@ -1571,6 +1669,8 @@ void RenderManager::ReleaseDive()
     dive.pictures.clear();
     dive.planned = false;
     dive.flying = false;
+    dive.ascending = false;
+    dive.kept = false;
 }
 
 // While the ground is dragged, the picture built for the window slides
@@ -1591,7 +1691,8 @@ void RenderManager::SurveyDrawPanBackdrop(const SiteSelectionController& ctl, in
 }
 
 // A descent in flight: leaving the globe, the globe under the moving
-// camera; diving into a window, the rung being left under the zoom.
+// camera; diving into a window, the rung being left under the zoom; and
+// flying back up out of one, the rung being landed on.
 void RenderManager::SurveyDrawFlight(const SiteSelectionController& ctl,
                                      std::vector<Colony*>& colonies, const Colony* current,
                                      int w, int h)
@@ -1636,7 +1737,7 @@ void RenderManager::SurveyDrawFlight(const SiteSelectionController& ctl,
     int sh = SURVEY_STRIP_H, y = h - sh;
     DrawRectangle(0, y, w, sh, SV_CARD_BG);
     DrawRectangle(0, y, w, 1, SV_STRIP_LINE);
-    SvText("Descending...", 16, y + 12, 16, SV_HINT);
+    SvText(ctl.FlightKind() == 3 ? "Ascending..." : "Descending...", 16, y + 12, 16, SV_HINT);
 }
 
 // ---------------------------------------------------------------------------

@@ -378,6 +378,10 @@ bool SiteSelectionController::Commit()
         // where the descent had been.
         double childLat = Cursor()->windowLatDeg;
         double childLon = Cursor()->windowLonDeg;
+        // What the rung being left had on screen, for the flight back up.
+        const double childSpanKm = Cursor()->windowSpanKm;
+        const float childZoomK = zoomK;
+        const double childCamXKm = camXKm + panXKm, childCamYKm = camYKm + panYKm;
         SurveyAscend(&descent);
         level--;
         if (level == 0)
@@ -404,6 +408,21 @@ bool SiteSelectionController::Commit()
             }
         }
         ArriveAtRung();
+        if (level > 0 && ascentFlies && !pendingInstant)
+        {
+            // Back up the way the dive came down: the rung left was the
+            // parent's cursor cell, seen from childZoomK times closer.
+            // Its km east are the parent's narrowed or widened by the two
+            // windows' latitudes, as the dive eases them.
+            const SurveyCursor* parent = Cursor();
+            double siteLat = 0.0, siteLon = 0.0;
+            SurveyCursorLatLon(*parent, &siteLat, &siteLon);
+            const double gx = std::max(0.05, std::cos(parent->windowLatDeg * DEG2RAD))
+                            / std::max(0.05, std::cos(siteLat * DEG2RAD));
+            BeginAscentZoom(childZoomK * (float)(parent->windowSpanKm / childSpanKm),
+                            parent->offsetXKm + childCamXKm * gx,
+                            parent->offsetYKm + childCamYKm);
+        }
         return true;
     }
 
@@ -584,6 +603,29 @@ void SiteSelectionController::BeginDescentZoom(double targetXKm, double targetYK
     flightSerial++;
 }
 
+void SiteSelectionController::BeginAscentZoom(float fromZoomK, double fromXKm, double fromYKm)
+{
+    // Nothing to fly from a rung left zoomed out as far as this one is.
+    if (fromZoomK < 1.5f) return;
+    // Stored as the dive this is the reverse of -- from the rung's own
+    // framing (zoom 1, centred) to where the view was -- so the path, the
+    // camera at a zoom and the progress are the dive's, read backwards.
+    flight.kind = 3;
+    flight.fromZoomK = 1.0f;
+    flight.fromCamXKm = 0.0;
+    flight.fromCamYKm = 0.0;
+    flight.ratio = fromZoomK;
+    flight.targetXKm = fromXKm;
+    flight.targetYKm = fromYKm;
+    flight.zoomK = fromZoomK;
+    flight.camXKm = fromXKm;
+    flight.camYKm = fromYKm;
+    flight.t = 0.0f;
+    flight.seconds = FlightSeconds(fromZoomK);
+    flight.active = true;
+    flightSerial++;
+}
+
 SurveyDivePath SiteSelectionController::FlightPath() const
 {
     SurveyDivePath p;
@@ -662,7 +704,8 @@ void SiteSelectionController::AdvanceFlight(float dt)
         // camera centre follows the zoom, not the clock, so the
         // destination's screen offset falls straight to zero.
         float z0 = flight.fromZoomK;
-        float zoom = z0 * std::pow(flight.ratio / z0, e);
+        float zoom = (flight.kind == 3) ? flight.ratio * std::pow(z0 / flight.ratio, e)
+                                        : z0 * std::pow(flight.ratio / z0, e);
         flight.zoomK = zoom;
         SurveyDiveCamAtZoom(FlightPath(), zoom, &flight.camXKm, &flight.camYKm);
     }
@@ -681,11 +724,12 @@ void SiteSelectionController::LandFlight()
         descent.depth = 2;
         level = 1;
     }
-    else
+    else if (flight.kind == 2)
     {
         SurveyDescend(&descent);
         level++;
     }
+    // Kind 3 ascended as it began: it lands on the rung it flew over.
     flight.kind = 0;
     flight.active = false;
     landed = true;

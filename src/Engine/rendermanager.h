@@ -293,7 +293,9 @@ private:
     // left to build. Built a piece a frame, in that order -- from the
     // moment the pointer rests on a cell, so with a mouse most of it is
     // there before the click -- and each drawn where it lies once it is
-    // sharper than what is under it.
+    // sharper than what is under it. Landed, the pictures stay while the
+    // site does, and Esc flies back up through them (finest first, any
+    // missing built on the way).
     struct DivePicture
     {
         SurfaceCanvas canvas;
@@ -307,8 +309,11 @@ private:
         SurveyDivePath path;                // what it was planned for
         double windowLat = 0.0, windowLon = 0.0;    // over the rung's window here
         bool flying = false;                // its flight has begun
+        bool ascending = false;             // ...and it is the flight back up
+        bool kept = false;                  // landed: kept for the way back up
         int serial = -1;                    // the controller's FlightSerial
         double siteLat = 0.0, siteLon = 0.0;
+        double siteXKm = 0.0, siteYKm = 0.0;        // the site's centre in the window
         float siteSpanKm = 0.0f;            // the landing window's texture span
         double gx = 1.0;                    // its east-west scale against the rung's
         double startedAt = 0.0;             // planned
@@ -324,8 +329,9 @@ private:
     // One piece of ground a frame between the skirt and the dive.
     unsigned int surveyFrame = 0, pieceFrame = ~0u;
     bool DiveMatches(const SurveyCursor& c, const SurveyDivePath& p) const;
+    bool DiveCovers(const SurveyCursor& c, const SurveyDivePath& p, int w, int h) const;
     void PlanDive(const SurveyCursor& c, const SurveyDivePath& p, int w, int h);
-    bool StepDive(float zoomNow = 0.0f);
+    bool StepDive(float zoomNow = 0.0f, bool ascending = false);
     void PrepareDive(const SiteSelectionController& ctl, int w, int h);
     void UpdateDive(const SiteSelectionController& ctl, int w, int h);
     void DrawDive(const SiteSelectionController& ctl, int w, int h, float pxPerKm, float sx);
