@@ -501,10 +501,12 @@ static void Shot(ViewTestContext& ctx, const char* name)
 // or not. Goes through BeginFrame / Draw / EndFrame like a live frame.
 // instant lands a transition the same frame; a live click starts the
 // flight the game would fly.
-static void Step(ViewTestContext& ctx, Vector2 pointer, bool click, bool instant = true)
+static void Step(ViewTestContext& ctx, Vector2 pointer, bool click, bool instant = true,
+                 float wheel = 0.0f)
 {
     SurveyInput in = SurveyScript::Base(pointer);
     in.click = click;
+    in.wheel = wheel;
     in.instant = instant;
     in.dt = 1.0f / 60.0f;
     ctx.flow.BeginFrame(in, VT_WIDTH, VT_HEIGHT, ctx.game->GetColonies());
@@ -512,7 +514,8 @@ static void Step(ViewTestContext& ctx, Vector2 pointer, bool click, bool instant
     DrawFrame(ctx);
 }
 
-static bool StepAt(ViewTestContext& ctx, double lat, double lon, bool click, bool instant = true)
+static bool StepAt(ViewTestContext& ctx, double lat, double lon, bool click, bool instant = true,
+                   float wheel = 0.0f)
 {
     Vector2 p;
     if (!SurveyScript::PointerFor(ctx.flow.Controller(), VT_WIDTH, VT_HEIGHT, lat, lon, &p))
@@ -520,7 +523,7 @@ static bool StepAt(ViewTestContext& ctx, double lat, double lon, bool click, boo
         TraceLog(LOG_WARNING, "viewtest: %.2f,%.2f is not on the visible globe", lat, lon);
         return false;
     }
-    Step(ctx, p, click, instant);
+    Step(ctx, p, click, instant, wheel);
     return true;
 }
 
@@ -564,7 +567,16 @@ static bool ScriptedFounding(ViewTestContext& ctx, double lat, double lon, bool 
     if (ctx.flow.Controller().Level() != 1) return false;
 
     StepAt(ctx, target.latDeg, target.lonDeg, false);
-    if (shots) Shot(ctx, "district");
+    if (shots)
+    {
+        Shot(ctx, "district");
+        // One notch out and back: the wider window, which a zoom-out
+        // draws -- on the relief's half-resolution level (relief.cpp).
+        StepAt(ctx, target.latDeg, target.lonDeg, false, true, -1.0f);
+        Shot(ctx, "district_out");
+        StepAt(ctx, target.latDeg, target.lonDeg, false, true, 1.0f);
+        StepAt(ctx, target.latDeg, target.lonDeg, false);
+    }
     StepAt(ctx, target.latDeg, target.lonDeg, true, false); // descend: a live dive
     Fly(ctx, "flight2", shots);
     if (ctx.flow.Controller().Level() != 2) return false;

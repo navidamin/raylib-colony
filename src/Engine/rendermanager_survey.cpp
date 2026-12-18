@@ -608,6 +608,7 @@ void RenderManager::SurveyDrawGround(const SurveyCursor& cursor, const SurveyVie
     EnsureTerrainAt(centre, texSpan);
     const Texture2D* tex = BoundTerrainWindow();
     if (!tex) return;
+    bool widePending = (spanKm != cursor.windowSpanKm) && BoundTerrainPending();
 
     float pxPerKm = vp.height / (float)cursor.windowSpanKm;
     float side = texSpan * pxPerKm;
@@ -615,6 +616,22 @@ void RenderManager::SurveyDrawGround(const SurveyCursor& cursor, const SurveyVie
     Rectangle src = { 0, 0, (float)tex->width, (float)tex->height };
     Rectangle dst = { vc.x - side * 0.5f, vc.y - side * 0.5f, side, side };
     DrawTexturePro(*tex, src, dst, Vector2{ 0, 0 }, 0.0f, WHITE);
+
+    // Zoomed out before the wider window's relief tiles are in, it is the
+    // 1.9 km model alone for a second or two: the rung's own window, built
+    // already, covers the middle of it meanwhile.
+    if (widePending)
+    {
+        float ownSpan = WindowTextureSpanKm(cursor.windowSpanKm);
+        const Texture2D* own = CachedTerrainWindow(centre, ownSpan);
+        if (own)
+        {
+            float ownSide = ownSpan * pxPerKm;
+            Rectangle osrc = { 0, 0, (float)own->width, (float)own->height };
+            Rectangle odst = { vc.x - ownSide * 0.5f, vc.y - ownSide * 0.5f, ownSide, ownSide };
+            DrawTexturePro(*own, osrc, odst, Vector2{ 0, 0 }, 0.0f, WHITE);
+        }
+    }
 }
 
 // While the ground is dragged, the picture built for the window slides

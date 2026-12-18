@@ -38,3 +38,12 @@ jobs:
 
     - name: Run tests
       run: cd build && ctest --output-on-failure --timeout 60
+
+    # The one surface the right way up: its window held against the mosaic
+    # (terrain_probe --north). Needs GL, so a virtual display and Mesa's
+    # software rasterizer. On 2026-12-18 it had been upside down for a day.
+    - name: One surface north-up
+      run: |
+        sudo apt-get install -y xvfb libgl1-mesa-dri
+        LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=llvmpipe \
+          timeout 300 xvfb-run -a ./build/src/terrain_probe --north --lat 3.2 --lon 3.3

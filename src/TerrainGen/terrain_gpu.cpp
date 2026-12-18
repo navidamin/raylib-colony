@@ -2245,8 +2245,11 @@ float H(vec2 wf, float fp)
 
 void main()
 {
-    vec2 pix = fragTexCoord * uRes;
-    vec2 wf = pix / uRes;
+    // In image order, north in row 0, as the chain's last passes leave
+    // their targets: the window is drawn with an unflipped source rect.
+    // Unflipped here it came out upside down -- Triesnecker 18 km south of
+    // a cursor it stands 42 km north of (2026-12-18).
+    vec2 wf = vec2(fragTexCoord.x, 1.0 - fragTexCoord.y);
     float fp = uSpan / uRes;                    // km per pixel
     float e = 1.0 / uRes;                       // one pixel, as a fraction
     const float EXAG = 1.6;

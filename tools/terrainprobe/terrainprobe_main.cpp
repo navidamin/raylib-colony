@@ -11,6 +11,13 @@
 //
 //   terrain_probe [--lat L] [--lon L] [--res N] [--out DIR]
 //                 [--site 0|1] [--path cpu|gpu|both]
+//   terrain_probe --north [--lat L] [--lon L]
+//
+// --north builds the one surface's district window (GenerateSurfaceWindowGPU)
+// and holds it against the mosaic, as drawn and upside down: it fails
+// unless the picture is the right way up. On 2026-12-18 it was not --
+// Triesnecker stood 18 km south of a cursor it is 42 km north of -- and
+// every check passed, because none of them looked at where anything was.
 
 #include "raylib.h"
 #include "rlgl.h"
@@ -23,6 +30,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <string>
+#include <vector>
 
 namespace
 {
@@ -72,6 +80,88 @@ double MeanAbsDiff(const Image& a, const Image& b)
     return acc / n;
 }
 
+// Correlation of two equal-sized grey fields.
+double Correlation(const std::vector<double>& a, const std::vector<double>& b)
+{
+    double ma = 0.0, mb = 0.0;
+    for (size_t i = 0; i < a.size(); i++) { ma += a[i]; mb += b[i]; }
+    ma /= a.size(); mb /= b.size();
+    double ab = 0.0, aa = 0.0, bb = 0.0;
+    for (size_t i = 0; i < a.size(); i++)
+    {
+        ab += (a[i] - ma) * (b[i] - mb);
+        aa += (a[i] - ma) * (a[i] - ma);
+        bb += (b[i] - mb) * (b[i] - mb);
+    }
+    return ab / std::sqrt(std::max(1e-12, aa * bb));
+}
+
+// The one surface's window against the mosaic over the same frame, both
+// reduced to N x N cells of ~6 km so lighting and detail wash out and
+// the landforms' albedo is what is compared. 0 = the right way up.
+int NorthCheck(double lat, double lon)
+{
+    if (!SurfaceWindowAvailable())
+    {
+        std::printf("north: the one surface is unavailable here (needs the GPU path, GLSL 330)\n");
+        return 1;
+    }
+    const double SPAN = 345.0;
+    const int RES = 1024, N = 56;
+    TerrainGpuChain chain;
+    if (!GenerateSurfaceWindowGPU(lat, lon, SPAN, RES, &chain))
+    {
+        std::printf("north: GenerateSurfaceWindowGPU failed\n");
+        return 1;
+    }
+    // Read back as the game draws it: row 0 at the top of the screen.
+    Image img = LoadImageFromTexture(chain.color[0].texture);
+    UnloadTerrainGpuChain(&chain);
+    ImageFormat(&img, PIXELFORMAT_UNCOMPRESSED_GRAYSCALE);
+    ImageResize(&img, N, N);
+    std::vector<double> drawn((size_t)N * N), flipped((size_t)N * N), wacCells((size_t)N * N);
+    const unsigned char* g = (const unsigned char*)img.data;
+    for (int y = 0; y < N; y++)
+        for (int x = 0; x < N; x++)
+        {
+            drawn[(size_t)y * N + x] = g[(size_t)y * N + x];
+            flipped[(size_t)y * N + x] = g[(size_t)(N - 1 - y) * N + x];
+        }
+    UnloadImage(img);
+
+    const unsigned char* wac = nullptr;
+    int ww = 0, wh = 0;
+    if (!TerrainWacGrey(&wac, &ww, &wh))
+    {
+        std::printf("north: no mosaic\n");
+        return 1;
+    }
+    // The window's frame: SPAN north-south, widened by 1/cos(lat) east-west.
+    double latSpan = SPAN / 30.32268;
+    double lonSpan = latSpan / std::max(0.2, std::cos(lat * 3.14159265358979 / 180.0));
+    const int SUB = 8;
+    for (int y = 0; y < N; y++)
+        for (int x = 0; x < N; x++)
+        {
+            double acc = 0.0;
+            for (int sy = 0; sy < SUB; sy++)
+                for (int sx = 0; sx < SUB; sx++)
+                {
+                    double la = lat + latSpan * 0.5 - (y + (sy + 0.5) / SUB) * latSpan / N;
+                    double lo = lon - lonSpan * 0.5 + (x + (sx + 0.5) / SUB) * lonSpan / N;
+                    int px = ((int)std::floor((lo + 180.0) / 360.0 * ww) % ww + ww) % ww;
+                    int py = std::clamp((int)std::floor((90.0 - la) / 180.0 * wh), 0, wh - 1);
+                    acc += wac[(size_t)py * ww + px];
+                }
+            wacCells[(size_t)y * N + x] = acc / (SUB * SUB);
+        }
+    double up = Correlation(drawn, wacCells), down = Correlation(flipped, wacCells);
+    bool ok = up > down + 0.1 && up > 0.3;
+    std::printf("north: %.3f, %.3f  one surface vs mosaic: as drawn %.2f, upside down %.2f  -> %s\n",
+                lat, lon, up, down, ok ? "PASS, north is up" : "FAIL");
+    return ok ? 0 : 1;
+}
+
 } // namespace
 
 int main(int argc, char** argv)
@@ -82,6 +172,7 @@ int main(int argc, char** argv)
     std::string path = "both";
     bool site = true;
     int subFloor = -1, crisp = -1;
+    bool north = false;
     for (int i = 1; i < argc; i++)
     {
         std::string a = argv[i];
@@ -94,18 +185,40 @@ int main(int argc, char** argv)
         else if (a == "--site" && next) site = std::atoi(argv[++i]) != 0;
         else if (a == "--subfloor" && next) subFloor = std::atoi(argv[++i]);
         else if (a == "--crisp" && next) crisp = std::atoi(argv[++i]);
+        else if (a == "--north") north = true;
         else
         {
             std::printf("usage: terrain_probe [--lat L] [--lon L] [--res N] "
                         "[--subfloor 0|1] [--crisp 0|1] "
-                        "[--out DIR] [--site 0|1] [--path cpu|gpu|both]\n");
+                        "[--out DIR] [--site 0|1] [--path cpu|gpu|both] [--north]\n");
             return (a == "--help" || a == "-h") ? 0 : 1;
         }
+    }
+
+    if (north)
+    {
+        // The one surface, on the GPU, whatever the machine would choose:
+        // both are read once, before anything asks.
+#if defined(_WIN32)
+        _putenv_s("COLONY_GROUND", "surface");
+        _putenv_s("COLONY_TERRAIN", "gpu");
+#else
+        setenv("COLONY_GROUND", "surface", 1);
+        setenv("COLONY_TERRAIN", "gpu", 1);
+#endif
     }
 
     SetTraceLogLevel(LOG_INFO);
     SetConfigFlags(FLAG_WINDOW_HIDDEN);
     InitWindow(320, 240, "terrain_probe");
+
+    if (north)
+    {
+        int rc = NorthCheck(lat, lon);
+        UnloadTerrainGpu();
+        CloseWindow();
+        return rc;
+    }
 
     TerrainSiteDisturbance dist;
     dist.enabled = site;

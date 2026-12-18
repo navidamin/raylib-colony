@@ -420,7 +420,11 @@ detail at that scale (`relief.{h,cpp}`; `uReliefOn` in
 `terrain_gpu.cpp`; `TextureModulate`'s `reliefM`). Tiles are streamed,
 never preloaded: read from disk on the desktop, fetched one at a time
 from `/relief/` in the browser; a district built before its tiles arrive
-is built again when they do (`reliefPending`). The log line says
+is built again when they do (`reliefPending`). A window too wide to
+resolve them (past ~730 km: the district zoomed out) reads a
+half-resolution level instead, each 8° tile the average of four, made as
+they arrive; a zoomed-out view once asked for 100 tiles from a cache of
+96 and stayed blurred for ever. The log line says
 `real relief`, and the browser test requires it in that mode. Design and
 the lighting decision: `docs/design/site-selection/level2-relief.md`.
 One switch, `GetDistrictStyle()` (`relief.h`); every relief entry point
@@ -436,7 +440,9 @@ pixels), the mosaic's albedo blurred of its own light, one sun
 (`GenerateSurfaceWindowGPU`, `FS_SURFACE` in `terrain_gpu.cpp`). Its
 lattices are the Moon's, so the site is the district's own ground seen
 closer. GPU with GLSL 330 / ES 3.00 only; elsewhere the chain draws.
-The log says `one surface on real relief|LOLA`. Prototype and numbers:
+The log says `one surface on real relief|LOLA`. `terrain_probe --north`
+holds its window against the mosaic and fails if it is upside down (CI
+runs it: it was, for its first day). Prototype and numbers:
 `tools/onesurface/` (`one_surface`); plan: ROADMAP_IMMINENT.md, "The
 Ladder Overhaul".
 

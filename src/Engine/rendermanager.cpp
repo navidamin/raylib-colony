@@ -839,6 +839,23 @@ const Texture2D* RenderManager::BoundTerrainWindow() const
     return (t.id != 0) ? &t : nullptr;
 }
 
+bool RenderManager::BoundTerrainPending() const
+{
+    if (!terrainLoaded) return false;
+    int slot = FindTerrainSlot(terrainKey);
+    return slot >= 0 && terrainCache[slot].reliefPending;
+}
+
+const Texture2D* RenderManager::CachedTerrainWindow(const LunarPoint& point, float spanKm) const
+{
+    int slot = FindTerrainSlot(MakeTerrainKey(point, spanKm));
+    if (slot < 0) return nullptr;
+    const TerrainCacheEntry& e = terrainCache[slot];
+    if (e.levelCount <= 0) return nullptr;
+    const Texture2D& t = e.levels[e.levelCount - 1];
+    return (t.id != 0) ? &t : nullptr;
+}
+
 int RenderManager::FindTerrainSlot(const TerrainKey& key) const
 {
     for (int i = 0; i < TERRAIN_CACHE_SLOTS; i++)

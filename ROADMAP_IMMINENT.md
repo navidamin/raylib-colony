@@ -114,6 +114,13 @@ phase numbers (not the project's):
   path and WebGL1 fall back to the chain.
 - Measured in a browser (SwiftShader, 1656x960): district 1.1 s, site
   0.17 s, data preparation included.
+- Fixed 2026-12-18, from the first playtest: the surface was drawn upside
+  down (north at the bottom: a crater shown at the cursor was 60 km away,
+  so the site under it had none) -- `terrain_probe --north` now checks it
+  against the mosaic in CI; zooming out at the district stayed blurred (the
+  wider window wanted 100 relief tiles from a cache of 96 and reloaded for
+  ever) -- it now reads a half-resolution level, and the district's own
+  window covers the middle while it loads.
 - Open: relief holes (a missing DTM) read as smooth rectangles -- the
   builder should record coverage so the surface synthesizes the missing
   band there; the relief tiles' JPEG blocks; the synthetic layer is still

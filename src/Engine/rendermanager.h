@@ -164,6 +164,11 @@ private:
     void RequestTerrainAt(const LunarPoint& point, float spanKm = 0.0f);
     // The bound window picture (the last real level), or nullptr.
     const Texture2D* BoundTerrainWindow() const;
+    // The bound window was built before its relief tiles were in.
+    bool BoundTerrainPending() const;
+    // A window's picture if it is in the cache already, without building
+    // or binding it; nullptr otherwise.
+    const Texture2D* CachedTerrainWindow(const LunarPoint& point, float spanKm) const;
     void UnloadTerrainLevels();
 
     // Cache plumbing.
