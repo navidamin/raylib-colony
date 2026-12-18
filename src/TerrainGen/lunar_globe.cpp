@@ -1,6 +1,7 @@
 // The orbital globe. See lunar_globe.h for what and why.
 
 #include "lunar_globe.h"
+#include "terrain_gpu.h"
 #include "rlgl.h"
 
 #include <algorithm>
@@ -8,37 +9,21 @@
 #include <cstdint>
 #include <string>
 
+#if defined(PLATFORM_WEB) || defined(__EMSCRIPTEN__)
+#include <emscripten.h>
+#endif
+
 namespace
 {
 
 // ---------------------------------------------------------------------------
 // Shader
 //
-// One quad, one pass. The body is dialect-neutral and a prefix adapts it
-// to GLSL 330 or GLSL ES 100, the same split lunarmap_main.cpp uses --
-// the web build gets ES 100, where there are no const arrays and
-// precision must be declared.
+// One quad, one pass, in the context's own dialect (terrain_gpu.h:
+// TerrainGpuFragmentPrefix): GLSL 330 on the desktop, ES 3.00 on WebGL2,
+// ES 1.00 on WebGL1. The prefix defines TEX(), OUT and, on the first two,
+// GLSL3 -- the dialects with textureLod, which the filtering below needs.
 // ---------------------------------------------------------------------------
-
-const char* FS_PREFIX_330 = R"(
-#version 330
-in vec2 fragTexCoord;
-out vec4 outColor;
-#define TEX texture
-#define FRAG_OUT outColor
-)";
-
-const char* FS_PREFIX_100 = R"(
-#version 100
-#ifdef GL_FRAGMENT_PRECISION_HIGH
-precision highp float;
-#else
-precision mediump float;
-#endif
-varying vec2 fragTexCoord;
-#define TEX texture2D
-#define FRAG_OUT gl_FragColor
-)";
 
 const char* FS_BODY = R"(
 uniform sampler2D uAlbedo;     // WAC mosaic, equirectangular, grey
@@ -50,6 +35,8 @@ uniform vec3  uSunDir;         // toward the sun, in the moon's own frame
 uniform float uSunMix;         // 0 flat mosaic .. 1 full terminator
 uniform float uLimb;           // limb darkening
 uniform float uStars;          // starfield brightness
+uniform vec2  uTexSize;        // the mosaic, texels
+uniform float uLodBase;        // log2(mosaic texels per screen px), disc centre
 
 float hash21(vec2 p)
 {
@@ -70,6 +57,60 @@ vec3 spaceAt(vec2 px)
     return base + vec3(s * s * uStars);
 }
 
+#ifdef GLSL3
+// One texel of the full mosaic. v is held off the poles' last half texel,
+// where a wrapping sampler would reach the other pole.
+float Tap(vec2 uv)
+{
+    float hv = 0.5 / uTexSize.y;
+    return textureLod(uAlbedo, vec2(uv.x, clamp(uv.y, hv, 1.0 - hv)), 0.0).r;
+}
+
+// Catmull-Rom through nine bilinear taps (the weights of the middle two
+// texels merged into one tap's position). A magnified photograph through
+// bilinear filtering is a blur of diamonds; this keeps its edges.
+float Bicubic(vec2 uv)
+{
+    vec2 sp = uv * uTexSize;
+    vec2 t1 = floor(sp - 0.5) + 0.5;
+    vec2 f = sp - t1;
+    vec2 w0 = f * (-0.5 + f * (1.0 - 0.5 * f));
+    vec2 w1 = 1.0 + f * f * (-2.5 + 1.5 * f);
+    vec2 w2 = f * (0.5 + f * (2.0 - 1.5 * f));
+    vec2 w3 = f * f * (-0.5 + 0.5 * f);
+    vec2 w12 = w1 + w2;
+    vec2 a = (t1 - 1.0) / uTexSize;
+    vec2 b = (t1 + w2 / w12) / uTexSize;
+    vec2 c = (t1 + 2.0) / uTexSize;
+    float r = (Tap(vec2(a.x, a.y)) * w0.x + Tap(vec2(b.x, a.y)) * w12.x + Tap(vec2(c.x, a.y)) * w3.x) * w0.y
+            + (Tap(vec2(a.x, b.y)) * w0.x + Tap(vec2(b.x, b.y)) * w12.x + Tap(vec2(c.x, b.y)) * w3.x) * w12.y
+            + (Tap(vec2(a.x, c.y)) * w0.x + Tap(vec2(b.x, c.y)) * w12.x + Tap(vec2(c.x, c.y)) * w3.x) * w3.y;
+    return clamp(r, 0.0, 1.0);
+}
+#endif
+
+// The mosaic at uv, filtered for how many of its texels one screen pixel
+// covers there. The level is worked out, not left to the hardware: the
+// hardware's derivatives see longitude jump from +180 to -180 and would
+// draw the seam as a line of the coarsest level, and they are undefined
+// across the limb, where this shader has already returned for space.
+// Toward the limb the ground is foreshortened (1/zn across it, 1 along
+// it); the level takes their geometric mean, between shimmer and blur.
+// A texel's size is taken as the equator's everywhere -- the mosaic's
+// rows near a pole repeat the same ground, so its real resolution is.
+float Albedo(vec2 uv, float zn)
+{
+#ifdef GLSL3
+    float lod = uLodBase - 0.5 * log2(max(zn, 0.02));
+    if (lod >= 0.0) return textureLod(uAlbedo, uv, lod).r;
+    float sharp = Bicubic(uv);
+    if (lod > -0.5) sharp = mix(sharp, textureLod(uAlbedo, uv, 0.0).r, 1.0 + lod * 2.0);
+    return sharp;
+#else
+    return TEX(uAlbedo, uv).r;
+#endif
+}
+
 void main()
 {
     vec2 px = fragTexCoord * uResolution;
@@ -80,7 +121,7 @@ void main()
     vec3 space = spaceAt(px);
     if (dd > 1.0 + 2.0 / uRadius)
     {
-        FRAG_OUT = vec4(space, 1.0);
+        OUT = vec4(space, 1.0);
         return;
     }
 
@@ -95,7 +136,7 @@ void main()
     float lat = asin(clamp(p.y, -1.0, 1.0));
     float lon = atan(p.x, p.z);
     vec2 uv = vec2(lon * 0.15915494 + 0.5, 0.5 - lat * 0.31830989);
-    float g = TEX(uAlbedo, uv).r;
+    float g = Albedo(uv, zn);
 
     // The mosaic is already photographic, so the sun is optional: at
     // mix 0 this is exactly the flat disc the bake produced.
@@ -117,7 +158,7 @@ void main()
     // One pixel of coverage at the limb, so the silhouette is smooth at
     // any zoom instead of a staircase.
     float aa = 1.0 - smoothstep(1.0 - 1.5 / uRadius, 1.0 + 0.5 / uRadius, dd);
-    FRAG_OUT = vec4(mix(space, col, aa), 1.0);
+    OUT = vec4(mix(space, col, aa), 1.0);
 }
 )";
 
@@ -134,6 +175,7 @@ struct Globe
     Texture2D white = {};        // 1x1, so the quad carries 0..1 texcoords
     int locAlbedo = -1, locResolution = -1, locCentre = -1, locRadius = -1;
     int locTurn = -1, locSunDir = -1, locSunMix = -1, locLimb = -1, locStars = -1;
+    int locTexSize = -1, locLodBase = -1;
 
     // Still until someone asks: a globe that drifts away from the
     // place a player just came back from loses it for them.
@@ -157,27 +199,70 @@ const float DRAG_THRESHOLD_PX = 5.0f;
 
 Globe g;
 
-// The mosaic is 8192x4096. Uploading it whole is 33 MB as one channel --
-// fine on a desktop GPU and worth it, because at full zoom the globe is
-// magnifying 1.3 km/px imagery. WebGL1 only guarantees 2048, and a phone
-// should not be asked for 33 MB either, so the web build takes a
-// quarter-size mosaic.
+// The mosaic is 8192x4096, 1.33 km a texel, and the globe zooms in to
+// about half a kilometre a screen pixel -- so anything less than the whole
+// mosaic is a blur at full zoom. The web build used to take a quarter of
+// it (2048, 5.3 km a texel, magnified eleven times), because WebGL1 only
+// promises 2048 and a phone should not hold 33 MB of heap for it. Neither
+// holds on WebGL2: the GPU says how large a texture it takes, and at full
+// size the synthesizer's own decode is uploaded as it stands, with no
+// copy on the heap. Mipmaps (11 MB more, on the GPU) keep the zoomed-out
+// globe from shimmering. WebGL1 keeps the quarter mosaic, unfiltered.
+int AlbedoMaxWidth()
+{
+    if (!TerrainGpuGlsl3()) return 2048;
 #if defined(PLATFORM_WEB) || defined(__EMSCRIPTEN__)
-const int ALBEDO_MAX_WIDTH = 2048;
+    int maxTex = EM_ASM_INT({
+        return (typeof GLctx != 'undefined') ? GLctx.getParameter(GLctx.MAX_TEXTURE_SIZE) : 2048;
+    });
+    return std::clamp(maxTex, 2048, 8192);
 #else
-const int ALBEDO_MAX_WIDTH = 8192;
+    return 8192;
 #endif
+}
+
+// Hand the mosaic to the GPU: mipmapped where the shader picks its own
+// level (GLSL3), plain bilinear where it cannot.
+bool UploadAlbedo(Image img)
+{
+    g.albedo = LoadTextureFromImage(img);
+    if (g.albedo.id == 0) return false;
+    if (TerrainGpuGlsl3()) GenTextureMipmaps(&g.albedo);
+    // Trilinear across the surface; the equirect wraps in longitude, so
+    // the seam at +-180 must repeat rather than clamp or it shows as a
+    // bright edge when the globe turns past the far side.
+    SetTextureFilter(g.albedo, (g.albedo.mipmaps > 1) ? TEXTURE_FILTER_TRILINEAR
+                                                      : TEXTURE_FILTER_BILINEAR);
+    SetTextureWrap(g.albedo, TEXTURE_WRAP_REPEAT);
+    TraceLog(LOG_INFO, "GLOBE: mosaic %dx%d uploaded (%.1f MB), %d mip levels",
+             img.width, img.height, (double)img.width * img.height / (1024.0 * 1024.0),
+             g.albedo.mipmaps);
+    return true;
+}
 
 // The albedo from the synthesizer's own decode of the mosaic: one grey
-// byte per texel, already in memory for the terrain chain, box-averaged
-// down to ALBEDO_MAX_WIDTH. No second JPEG decode, no RGB copy.
+// byte per texel, already in memory for the terrain chain -- uploaded as
+// it is when it fits, box-averaged down to AlbedoMaxWidth() when not. No
+// second JPEG decode, no RGB copy.
 bool LoadAlbedoShared()
 {
     const unsigned char* src = nullptr;
     int sw = 0, sh = 0;
     if (!TerrainWacGrey(&src, &sw, &sh) || src == nullptr || sw <= 0) return false;
-    const int dw = std::min(sw, ALBEDO_MAX_WIDTH);
+    const int dw = std::min(sw, AlbedoMaxWidth());
     const int dh = std::max(1, sh * dw / sw);
+    Image img;
+    img.width = dw;
+    img.height = dh;
+    img.mipmaps = 1;
+    img.format = PIXELFORMAT_UNCOMPRESSED_GRAYSCALE;
+    if (dw == sw)
+    {
+        // The decode itself: GL copies it to the GPU and it stays the
+        // synthesizer's.
+        img.data = (void*)src;
+        return UploadAlbedo(img);
+    }
     unsigned char* dst = (unsigned char*)RL_MALLOC((size_t)dw * dh);
     for (int y = 0; y < dh; y++)
     {
@@ -196,20 +281,10 @@ bool LoadAlbedoShared()
             dst[(size_t)y * dw + x] = (unsigned char)(sum / (n ? n : 1));
         }
     }
-    Image img;
     img.data = dst;
-    img.width = dw;
-    img.height = dh;
-    img.mipmaps = 1;
-    img.format = PIXELFORMAT_UNCOMPRESSED_GRAYSCALE;
-    g.albedo = LoadTextureFromImage(img);
-    UnloadImage(img);
-    if (g.albedo.id == 0) return false;
-    SetTextureFilter(g.albedo, TEXTURE_FILTER_BILINEAR);
-    SetTextureWrap(g.albedo, TEXTURE_WRAP_REPEAT);
-    TraceLog(LOG_INFO, "GLOBE: mosaic %dx%d uploaded from the shared decode (%.1f MB)",
-             dw, dh, (double)dw * dh / (1024.0 * 1024.0));
-    return true;
+    bool ok = UploadAlbedo(img);
+    RL_FREE(dst);
+    return ok;
 }
 
 bool LoadAlbedo()
@@ -222,8 +297,9 @@ bool LoadAlbedo()
         TraceLog(LOG_WARNING, "GLOBE: src/assets/planet/wac_global.jpg not found");
         return false;
     }
+    const int maxWidth = AlbedoMaxWidth();
     // The moon is grey and the shader reads one channel, so this wants to
-    // be 8-bit luminance at ALBEDO_MAX_WIDTH. Doing that with raylib's
+    // be 8-bit luminance at AlbedoMaxWidth(). Doing that with raylib's
     // ImageFormat + ImageResize costs 536 MB on this mosaic: both convert
     // the WHOLE image through a normalised Vector4 intermediate, sixteen
     // bytes a pixel, and 8192 x 4096 x 16 is exactly the 512 MB jump the
@@ -238,7 +314,7 @@ bool LoadAlbedo()
         || img.format == PIXELFORMAT_UNCOMPRESSED_R8G8B8A8)
     {
         const int ch = (img.format == PIXELFORMAT_UNCOMPRESSED_R8G8B8) ? 3 : 4;
-        const int dw = std::min(img.width, ALBEDO_MAX_WIDTH);
+        const int dw = std::min(img.width, maxWidth);
         const int dh = std::max(1, img.height * dw / img.width);
         const unsigned char* src = (const unsigned char*)img.data;
         unsigned char* dst = (unsigned char*)RL_MALLOC((size_t)dw * dh);
@@ -275,23 +351,12 @@ bool LoadAlbedo()
     else
     {
         ImageFormat(&img, PIXELFORMAT_UNCOMPRESSED_GRAYSCALE);
-        if (img.width > ALBEDO_MAX_WIDTH)
-            ImageResize(&img, ALBEDO_MAX_WIDTH,
-                        std::max(1, img.height * ALBEDO_MAX_WIDTH / img.width));
+        if (img.width > maxWidth)
+            ImageResize(&img, maxWidth, std::max(1, img.height * maxWidth / img.width));
     }
-    g.albedo = LoadTextureFromImage(img);
-    int w = img.width, h = img.height;
+    bool ok = UploadAlbedo(img);
     UnloadImage(img);
-    if (g.albedo.id == 0) return false;
-
-    // Bilinear across the surface; the equirect wraps in longitude, so
-    // the seam at +-180 must repeat rather than clamp or it shows as a
-    // bright edge when the globe turns past the far side.
-    SetTextureFilter(g.albedo, TEXTURE_FILTER_BILINEAR);
-    SetTextureWrap(g.albedo, TEXTURE_WRAP_REPEAT);
-    TraceLog(LOG_INFO, "GLOBE: mosaic %dx%d uploaded (%.1f MB)",
-             w, h, (double)w * h / (1024.0 * 1024.0));
-    return true;
+    return ok;
 }
 
 bool Init()
@@ -299,12 +364,8 @@ bool Init()
     if (g.tried) return g.ok;
     g.tried = true;
 
-    bool es100 = false;
-#if defined(PLATFORM_WEB) || defined(__EMSCRIPTEN__)
-    es100 = true;
-#endif
-    std::string fs = std::string(es100 ? FS_PREFIX_100 : FS_PREFIX_330) + FS_BODY;
-    g.shader = LoadShaderFromMemory(nullptr, fs.c_str());
+    std::string fs = std::string(TerrainGpuFragmentPrefix()) + FS_BODY;
+    g.shader = LoadShaderFromMemory(TerrainGpuVertexShader(), fs.c_str());
     // raylib hands back the DEFAULT shader when compilation fails, so a
     // non-zero id is not proof of success.
     if (g.shader.id == 0 || g.shader.id == rlGetShaderIdDefault())
@@ -334,6 +395,8 @@ bool Init()
     g.locSunMix = GetShaderLocation(g.shader, "uSunMix");
     g.locLimb = GetShaderLocation(g.shader, "uLimb");
     g.locStars = GetShaderLocation(g.shader, "uStars");
+    g.locTexSize = GetShaderLocation(g.shader, "uTexSize");
+    g.locLodBase = GetShaderLocation(g.shader, "uLodBase");
 
     g.ok = true;
     return true;
@@ -372,6 +435,11 @@ void DrawLunarGlobeView(const OrbitalCamera& cam, int screenWidth, int screenHei
     // clamped to the descent's zoom range, and a view drawn behind a
     // 25 km window needs far past it.
     float radius = (float)(std::min(screenWidth, screenHeight) * 0.46 * cam.zoom);
+    // Mosaic texels per screen pixel at the middle of the disc: a pixel
+    // there spans 1/radius of a radian, and the mosaic has width/2pi
+    // texels to the radian.
+    float texSize[2] = { (float)g.albedo.width, (float)g.albedo.height };
+    float lodBase = (float)std::log2(std::max(1e-6, g.albedo.width / (2.0 * PI) / radius));
 
     BeginShaderMode(g.shader);
     if (g.locAlbedo >= 0) SetShaderValueTexture(g.shader, g.locAlbedo, g.albedo);
@@ -383,6 +451,8 @@ void DrawLunarGlobeView(const OrbitalCamera& cam, int screenWidth, int screenHei
     if (g.locSunMix >= 0) SetShaderValue(g.shader, g.locSunMix, &g.sunMix, SHADER_UNIFORM_FLOAT);
     if (g.locLimb >= 0) SetShaderValue(g.shader, g.locLimb, &g.limb, SHADER_UNIFORM_FLOAT);
     if (g.locStars >= 0) SetShaderValue(g.shader, g.locStars, &g.stars, SHADER_UNIFORM_FLOAT);
+    if (g.locTexSize >= 0) SetShaderValue(g.shader, g.locTexSize, texSize, SHADER_UNIFORM_VEC2);
+    if (g.locLodBase >= 0) SetShaderValue(g.shader, g.locLodBase, &lodBase, SHADER_UNIFORM_FLOAT);
 
     // Through a 1x1 texture, not DrawRectangle: a plain rectangle is
     // textured from a few texels of the font atlas, so fragTexCoord

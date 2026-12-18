@@ -29,6 +29,19 @@ TerrainPath GetTerrainPath();
 // True when this device's shaders can run the world-anchored regolith.
 // False on GLSL ES 1.00 (WebGL1), where the CPU path must be used instead.
 bool TerrainGpuCanSubFloor();
+
+// GLSL 330 (desktop GL) or ES 3.00 (WebGL2): the dialects with uint,
+// textureLod and textureSize. False on ES 1.00 (WebGL1). Asked of the
+// context; needs one on the first call.
+bool TerrainGpuGlsl3();
+// The vertex shader a fragment shader in this context's dialect must be
+// linked with -- a program's two stages share one version, so an ES 3.00
+// fragment shader cannot use raylib's ES 1.00 one -- or nullptr for
+// raylib's default. The fragment prefix to go with it:
+// TerrainGpuFragmentPrefix() (#version, precision, in/out, TEX, FRAG_OUT,
+// and GLSL3 defined where the dialect has it).
+const char* TerrainGpuVertexShader();
+const char* TerrainGpuFragmentPrefix();
 const char* GetTerrainPathName();
 
 // The chain resolution each path can afford: 512 on the CPU (the

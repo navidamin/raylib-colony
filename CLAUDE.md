@@ -451,7 +451,9 @@ Ladder Overhaul".
 
 **Real coordinates.** Everything is a real lat/lon: a click on the
 globe is inverted by `OrbitalPickToLatLon`, and the chain is built for
-that point. Elevation/slope ground truth from NASA's LOLA model is read
+that point. The globe (`lunar_globe.cpp`) is the whole 8192 px mosaic
+on the desktop and WebGL2 (a quarter of it on WebGL1), mipmapped, its
+level picked in the shader and Catmull-Rom where it is magnified. Elevation/slope ground truth from NASA's LOLA model is read
 in-game through `GetLunarDem()` (`lunar_dem_shared.h`; the global model
 ships in `src/assets/planet/lola/`, the optional SLDEM overlays stay in
 `prototypes/planet_visuals/data/lola/`); `elevation.py` there is the

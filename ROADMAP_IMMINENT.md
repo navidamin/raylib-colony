@@ -135,6 +135,16 @@ phase numbers (not the project's):
   the window's picture onto the 1.3 km globe -- a skirt of pieces of the
   same surface, in the window's projection, now lies round it (built one a
   frame: what the screen needs, then a ring beyond it).
+- Fixed 2026-12-18, third playtest: the globe zoomed in was a blur in the
+  browser -- the web build took a quarter of the mosaic (2048 px, 5.3 km a
+  texel, stretched over eleven screen pixels at x8). On WebGL2 it now
+  takes the whole 8192 (uploaded from the synthesizer's decode, no heap
+  copy), mipmapped, with the level chosen in the shader (so the +-180 seam
+  shows no line) and Catmull-Rom where it is magnified. No cost per frame;
+  WebGL1 keeps the quarter mosaic. Next, if the deepest zoom should show
+  more than the photograph: build the district's ground for the view once
+  the globe stops, and draw it in the globe by lat/lon -- one window build
+  per stop.
 - Open: relief holes (a missing DTM) read as smooth rectangles -- the
   builder should record coverage so the surface synthesizes the missing
   band there; the relief tiles' JPEG blocks; the clasts, grit and mottle of

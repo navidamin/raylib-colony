@@ -1642,6 +1642,21 @@ int TerrainCpuChainResFor(double budgetMs)
 // and stays off the GPU rather than doing without.
 bool TerrainGpuCanSubFloor() { return Dialect() != DIALECT_100; }
 
+bool TerrainGpuGlsl3() { return Dialect() != DIALECT_100; }
+
+const char* TerrainGpuVertexShader()
+{
+    return (Dialect() == DIALECT_300ES) ? VS_300ES : nullptr;
+}
+
+const char* TerrainGpuFragmentPrefix()
+{
+    static const std::string p330 = std::string(PREFIX_330) + "#define GLSL3 1\n";
+    static const std::string p300 = std::string(PREFIX_300ES) + "#define GLSL3 1\n";
+    ShaderDialect d = Dialect();
+    return (d == DIALECT_330) ? p330.c_str() : (d == DIALECT_300ES) ? p300.c_str() : PREFIX_100;
+}
+
 bool TerrainChainOnGpu()
 {
     const bool gpuKeepsTheRegolith = !IsSubFloorEnabled() || TerrainGpuCanSubFloor();
