@@ -2238,15 +2238,23 @@ Three rules learned building it:
 - **An instruction is a control, never a label.** START DIGGING used to ride
   on the pointer as an amber tag. Now it is the pinned button. See
   [`../graveyard/start-digging-pointer-tag.md`](../graveyard/start-digging-pointer-tag.md).
-- **Give the widest tier its own ramp.** The knowledge map's colours step
-  through the tiers: unknown `#0a1c27`, inferred `#145266`, indicated
-  `#1f8aa3`, measured `#35d8ee`. *Indicated* covers 0.40 to the gate, and
-  most of a worked block sits in it. With a flat inferred → indicated lerp,
-  three holes painted the whole map one teal sheet, values 0.37–0.94 in
-  colours you could not tell apart. The band now climbs twice, inferred →
-  indicated → `#27a8c2`, short of the accent, so *measured* stays distinct.
-  Dump the cell values before tuning: the far term lifts every cell to about
-  0.16 after one hole.
+- **Brightness carries the value; lines carry the tiers.** A worked block
+  lives inside one tier. Four holes left every cell between 0.40 and 0.86,
+  all *indicated*, and a ramp that stepped by tier showed that spread as one
+  teal sheet. A two-step climb inside the band was tried next and was barely
+  better. The map now uses one continuous ramp, steep across the whole range:
+  - `#061620` at 0
+  - `#0f4b5f` at 0.40
+  - `#17728a` at 0.65
+  - `#27aac3` at 0.94
+  - then the accent `#35d8ee` for MEASURED
+
+  The tier boundaries are contour lines over the cells (`DashMapContour`,
+  marching squares on cell centres): dim at 0.40, bright at the gate. The
+  legend is the same ramp, ticked where the lines fall. Dump the cell values
+  before tuning (`preview.sh --hole I,J,M` rebuilds any map exactly). The
+  ramp can only show the spread the model has: the far term lifts every cell
+  by 0.15 per hole, and the near term falls over 9 of 28 cells.
 - **A line between a chip and a button is squeezed, never overrun.** The
   status row's text gets the room left after the chip and the control, and a
   horizontal scale if it needs one. "10/13 · pick a depth" ran under CANCEL

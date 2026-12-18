@@ -293,31 +293,76 @@ static Color DashLerpC(Color a, Color b, float t)
                    (unsigned char)(a.b + (b.b - a.b) * t), 255};
 }
 
-static const Color MAP_UNKNOWN   = {0x0a, 0x1c, 0x27, 255};
-static const Color MAP_INFERRED  = {0x14, 0x52, 0x66, 255};
-static const Color MAP_INDICATED = {0x1f, 0x8a, 0xa3, 255};
-static const Color MAP_MEASURED  = {0x35, 0xd8, 0xee, 255};
-/* the top of the indicated band, just short of the accent: indicated is the
-   widest tier (0.40 to the gate), and most of a worked block sits in it, so
-   it carries its own climb -- flat, it read as one teal sheet */
-static const Color MAP_NEARLY    = {0x27, 0xa8, 0xc2, 255};
+/* THE RAMP IS CONTINUOUS, AND STEEP. A worked block spends almost all its
+ * life inside one tier: four holes leave every cell between 0.40 and 0.86,
+ * all of it "indicated" -- each hole lifts the whole block by the far term
+ * and its near term falls over a third of the map. Stepped by tier, that
+ * spread was one teal sheet. So brightness follows confidence all the way up
+ * (0.40 and 0.86 are far apart in light), and the tiers are drawn as what
+ * they are -- boundaries -- by the contour lines over the cells. MEASURED is
+ * the one step left: the accent itself, a notch above the ramp's top. */
+typedef struct { float at; Color c; } DashMapStop;
+static const DashMapStop MAP_RAMP[] = {
+    {0.00f, {0x06, 0x16, 0x20, 255}},
+    {0.15f, {0x0a, 0x2a, 0x38, 255}},
+    {0.40f, {0x0f, 0x4b, 0x5f, 255}},
+    {0.65f, {0x17, 0x72, 0x8a, 255}},
+    {0.94f, {0x27, 0xaa, 0xc3, 255}},
+};
+#define MAP_RAMP_N ((int)(sizeof(MAP_RAMP) / sizeof(MAP_RAMP[0])))
+static const Color MAP_MEASURED = {0x35, 0xd8, 0xee, 255};
+#define MAP_TIER_LO 0.40f          /* inferred | indicated */
 
 static Color DashMapColor(float c)
 {
     if (c >= DK_DELIN_GATE) return MAP_MEASURED;
-    if (c >= 0.40f)
-    {
-        const float t = (c - 0.40f) / (DK_DELIN_GATE - 0.40f);
-        return t < 0.5f ? DashLerpC(MAP_INFERRED, MAP_INDICATED, t * 2.0f)
-                        : DashLerpC(MAP_INDICATED, MAP_NEARLY, t * 2.0f - 1.0f);
-    }
-    if (c >= 0.12f) return DashLerpC(MAP_UNKNOWN, MAP_INFERRED, (c - 0.12f) / 0.28f);
-    return MAP_UNKNOWN;
+    if (c <= MAP_RAMP[0].at) return MAP_RAMP[0].c;
+    for (int k = 1; k < MAP_RAMP_N; k++)
+        if (c <= MAP_RAMP[k].at)
+            return DashLerpC(MAP_RAMP[k - 1].c, MAP_RAMP[k].c,
+                             (c - MAP_RAMP[k - 1].at) / (MAP_RAMP[k].at - MAP_RAMP[k - 1].at));
+    return MAP_RAMP[MAP_RAMP_N - 1].c;
+}
+
+/* the cell centre, in design space */
+static Vector2 DashCellC(float i, float j);
+
+/* One tier boundary, as a line: marching squares over the cell centres, each
+ * crossing placed by linear interpolation, so the line runs between cells
+ * rather than along their edges. */
+static void DashMapContour(const SurveyDashState *s, float level, Color ink, float lw)
+{
+    for (int j = 0; j + 1 < MAP_N; j++)
+        for (int i = 0; i + 1 < MAP_N; i++)
+        {
+            const float v[4] = {DashMapAt(s, i, j), DashMapAt(s, i + 1, j),
+                                DashMapAt(s, i + 1, j + 1), DashMapAt(s, i, j + 1)};
+            const float ci[4] = {(float)i, (float)i + 1.0f, (float)i + 1.0f, (float)i};
+            const float cj[4] = {(float)j, (float)j, (float)j + 1.0f, (float)j + 1.0f};
+            Vector2 hit[4];
+            int n = 0;
+            for (int e = 0; e < 4; e++)
+            {
+                const int f = (e + 1) & 3;
+                const bool ae = v[e] >= level, af = v[f] >= level;
+                if (ae == af) continue;
+                const float t = (level - v[e]) / (v[f] - v[e]);
+                hit[n++] = DashCellC(ci[e] + (ci[f] - ci[e]) * t, cj[e] + (cj[f] - cj[e]) * t);
+            }
+            if (n >= 2) c2d_polyline(hit, 2, ink, lw);
+            if (n == 4) c2d_polyline(hit + 2, 2, ink, lw);   /* a saddle: both pairs */
+        }
 }
 
 static Vector2 DashMapPt(float u, float v)
 {
     return (Vector2){COL_IN_X + u * MAP_S, MAP_Y + v * MAP_S};
+}
+
+static Vector2 DashCellC(float i, float j)
+{
+    return (Vector2){COL_IN_X + i * (MAP_CELL + MAP_GAP) + MAP_CELL * 0.5f,
+                     MAP_Y + j * (MAP_CELL + MAP_GAP) + MAP_CELL * 0.5f};
 }
 
 static void DashRingMark(Vector2 p, float r, Color edge, Color fill, float lw)
@@ -339,6 +384,11 @@ static void DashDrawMap(const SurveyDashState *s)
         for (int i = 0; i < MAP_N; i++)
             c2d_rect(COL_IN_X + (float)i * (MAP_CELL + MAP_GAP), MAP_Y + (float)j * (MAP_CELL + MAP_GAP),
                      MAP_CELL, MAP_CELL, DashMapColor(DashMapAt(s, i, j)));
+
+    /* the tiers, as boundaries: indicated begins at the dim line, measured
+       at the bright one */
+    DashMapContour(s, MAP_TIER_LO, RGBA8(0x8f, 0xd6, 0xff, 0.45f), 1.2f);
+    DashMapContour(s, DK_DELIN_GATE, RGBA8(0xe6, 0xf7, 0xff, 0.95f), 1.8f);
 
     c2d_save();
     {
@@ -402,19 +452,29 @@ static void DashDrawMap(const SurveyDashState *s)
         c2d_fill_poly(tri, 3, A_CYAN);
     }
 
-    /* the legend: the four steps, from nothing to measured */
+    /* the legend: the ramp itself, with the two boundaries ticked where the
+       contours draw them */
     {
         const float y = MAP_LEGEND_Y;
         c2d_text(C2D_W500, 12.0f, "UNKNOWN", COL_IN_X, y, A_DIM, C2D_ALIGN_LEFT, C2D_BASELINE_MIDDLE);
-        float x = COL_IN_X + c2d_measure(C2D_W500, 12.0f, "UNKNOWN") + 9.0f;
-        const Color sw[4] = {MAP_UNKNOWN, MAP_INFERRED, MAP_INDICATED, MAP_MEASURED};
-        for (int k = 0; k < 4; k++)
+        const float x0 = COL_IN_X + c2d_measure(C2D_W500, 12.0f, "UNKNOWN") + 9.0f;
+        const float x1 = COL_IN_X + COL_IN_W - c2d_measure(C2D_W500, 12.0f, "MEASURED") - 9.0f;
+        const float bw = x1 - x0;
+        const int steps = 48;
+        for (int k = 0; k < steps; k++)
         {
-            c2d_rect(x, y - 5.0f, 20.0f, 10.0f, sw[k]);
-            if (k == 0) c2d_rect_line(x, y - 5.0f, 20.0f, 10.0f, RGBA8(0x1a, 0x36, 0x46, 1.0f), 1.0f);
-            x += 22.0f;
+            const float c = ((float)k + 0.5f) / (float)steps;
+            c2d_rect(x0 + bw * (float)k / (float)steps, y - 5.0f, bw / (float)steps + 0.6f, 10.0f,
+                     DashMapColor(c));
         }
-        c2d_text(C2D_W500, 12.0f, "MEASURED", x + 7.0f, y, A_DIM, C2D_ALIGN_LEFT, C2D_BASELINE_MIDDLE);
+        c2d_rect_line(x0, y - 5.0f, bw, 10.0f, RGBA8(0x1a, 0x36, 0x46, 1.0f), 1.0f);
+        const float tl = x0 + bw * MAP_TIER_LO, tg = x0 + bw * DK_DELIN_GATE;
+        const Vector2 lo[2] = {{tl, y - 8.0f}, {tl, y + 8.0f}};
+        const Vector2 gt[2] = {{tg, y - 8.0f}, {tg, y + 8.0f}};
+        c2d_polyline(lo, 2, RGBA8(0x8f, 0xd6, 0xff, 0.70f), 1.2f);
+        c2d_polyline(gt, 2, RGBA8(0xe6, 0xf7, 0xff, 0.95f), 1.8f);
+        c2d_text(C2D_W500, 12.0f, "MEASURED", COL_IN_X + COL_IN_W, y, A_DIM, C2D_ALIGN_RIGHT,
+                 C2D_BASELINE_MIDDLE);
     }
 
     /* THE HOLES, AS A LIST: number, depth and site, and the rock the hole

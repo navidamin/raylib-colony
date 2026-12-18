@@ -24,6 +24,7 @@
 #include "game_constants.h"
 #include "game_enums.h"
 #include "rock_texture.h"
+#include "dash_knowledge.h"
 
 #include <algorithm>
 #include <chrono>
@@ -54,6 +55,7 @@ struct PreviewOptions
     int bench = 0;
     int hover = -1;
     int holes = 0;               // survey block: finished holes to seed
+    std::vector<Vector3> holeAt; // survey block: exact holes, lattice i, j, metres
     std::string rig;             // survey rig: which state to park it in
     std::string tool;            // survey rack: which bay is selected
     bool resourceOverlay = false;
@@ -153,6 +155,15 @@ static bool ParseArgs(int argc, char** argv, PreviewOptions& options)
         else if (arg == "--holes" && hasNext)
         {
             options.holes = TextToInteger(argv[++i]);
+        }
+        // --hole I,J,M: one finished hole at lattice cell I/J (as the hole
+        // list prints it), M metres deep. Repeatable, so a map someone saw
+        // can be rebuilt exactly.
+        else if (arg == "--hole" && hasNext)
+        {
+            float hi = 0.0f, hj = 0.0f, hm = 0.0f;
+            if (sscanf(argv[++i], "%f,%f,%f", &hi, &hj, &hm) == 3)
+                options.holeAt.push_back({hi, hj, hm});
         }
         // The rig has seven states and no pointer to drive them with here.
         //   aim | spud | await | cut | out | hold | fade
@@ -1020,6 +1031,12 @@ int main(int argc, char** argv)
                 }
                 console.Step(0.0f);
             }
+            for (const Vector3& h : options.holeAt)
+            {
+                SurveyDash_DrillNow(&system->Dash(), (h.x + 0.5f) / DK_LATTICE,
+                                    (h.y + 0.5f) / DK_LATTICE, h.z, false);
+            }
+            if (!options.holeAt.empty()) system->Survey().Step(0.0f);
 
             if (!options.tool.empty())
             {
