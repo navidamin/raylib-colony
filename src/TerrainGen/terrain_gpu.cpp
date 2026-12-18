@@ -2115,11 +2115,13 @@ uniform vec2 uLatLonC;       // window centre, degrees
 uniform vec2 uLatLonSpan;    // window, degrees
 uniform vec3 uSun;           // x east, y north, z up
 uniform vec2 uNoiseO[14];
-uniform vec2 uCratO[9];
+uniform vec2 uCratO[12];
+uniform float uFloorKm;      // what the measured relief resolves, km
 uniform vec2 uMottO[8];
 
 const float KMDEG = 30.32268;
 const float D2R = 0.017453292519943295;
+const float EXAG = 1.6;      // relief drawn this much steeper than measured
 
 uvec2 pcg2d(uvec2 v)
 {
@@ -2179,49 +2181,107 @@ float Hdata(vec2 wf)
                mix(HDtexel(i + ivec2(0, 1)), HDtexel(i + ivec2(1, 1)), t.x), t.y);
 }
 
-// Simple craters from 400 m down, a power law; most old and soft, about one
-// in sixteen fresh, deep and haloed (more read as a pepper of black dots at
-// the site's 35 m a pixel). Height (m) and albedo factor.
+// The impact population below what was measured: the chain's design
+// (terrain_synthesis.cpp, CraterPopulation), in the Moon's km. Bands of
+// sizes halving from just above the data's floor, each a jittered world
+// lattice whose crater diameters overlap the next band's, so the sizes
+// are one power law with no size of their own. Most craters are old and
+// soft: shallow cosine dishes, no rim, out of round; the few fresh ones are
+// deep, rimmed and bright-haloed. A slow density field leaves some ground busy
+// and some nearly clean. Deepest bowl wins within a band (a saturated field
+// summed digs runaway pits); rims add.
+//
+// The stand-in this replaced drew every crater as a crisp parabola with a
+// rim and one in sixteen black-floored: at the site they read as bubbles
+// pasted on, and none of them were in the district (playtest 2026-12-18).
+// Each crater's relief fades in as it grows from three to eight pixels
+// across, so the district already shows the biggest of what the site shows.
+// Height (m) and albedo factor.
+float Cluster(ivec2 cc, uint salt)
+{
+    // Value noise sixteen cells wide, periodic with the hash's 4096 so a
+    // window either side of the lattice's wrap agrees.
+    vec2 p = (vec2(cc & 4095) + 0.5) / 16.0;
+    vec2 fl = floor(p);
+    ivec2 i = ivec2(fl);
+    vec2 f = p - fl;
+    f = f * f * (3.0 - 2.0 * f);
+    float a = rnd4(i & 255, salt).x, b = rnd4((i + ivec2(1, 0)) & 255, salt).x;
+    float c = rnd4((i + ivec2(0, 1)) & 255, salt).x, d = rnd4((i + ivec2(1, 1)) & 255, salt).x;
+    return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
+}
+float DishProfile(float r)
+{
+    // Flat at the floor and tangent at the rim: a parabola meets the plain
+    // in a crease, which a hillshade draws as a black circle round every
+    // crater (CraterProfile in terrain_synthesis.cpp).
+    const float FLAT = 0.2;
+    if (r <= FLAT) return -1.0;
+    float u = (r - FLAT) / (1.0 - FLAT);
+    return -0.5 * (1.0 + cos(3.14159265 * u));
+}
 vec2 Craters(vec2 w, float fp)
 {
+    const float DENSITY = 0.42, D_MIN = 0.02, D_MAX = 0.19, RIM = 0.34, RIM_W = 0.16, EJECTA = 0.55;
     float h = 0.0, a = 1.0;
-    float cell = 0.6;
-    for (int j = 0; j < 9; j++)
+    float band = uFloorKm * 1.4;
+    float invW = 1.0 / (2.0 * RIM_W * RIM_W);
+    for (int b = 0; b < 12; b++)
     {
-        if (0.9 * cell < 3.0 * fp) break;
-        vec2 q = uCratO[j] + w / cell;
+        float cell = band / 0.55;
+        if (cell < 1.5 * fp) break;                 // its biggest under 1.5 pixels
+        float fw = clamp(log2(uFloorKm * 2.0 / band) / 1.5, 0.0, 1.0);
+        vec2 q = uCratO[b] + w / cell;
         vec2 fl = floor(q);
         ivec2 ci = ivec2(fl);
+        float bowl = 0.0;
         for (int dy = -1; dy <= 1; dy++)
         for (int dx = -1; dx <= 1; dx++)
         {
             ivec2 cc = ci + ivec2(dx, dy);
-            vec4 r = rnd4(cc, uint(100 + j));
-            if (r.x > 0.34) continue;
-            float R = cell * mix(0.1, 0.45, r.w * r.w);
-            float wD = smoothstep(3.0 * fp, 8.0 * fp, 2.0 * R);
-            if (wD <= 0.0) continue;
-            float d = length(q - (fl + vec2(dx, dy) + r.yz)) * cell / R;
-            if (d > 2.6) continue;
-            float age = fract(r.x * 37.0);
-            bool fresh = age > 0.94;
-            float depth = (fresh ? 0.16 : mix(0.03, 0.1, age / 0.94)) * 2.0 * R * 1000.0;
-            float rim = depth * (fresh ? 0.22 : 0.12);
-            float hc;
-            if (d < 1.0)
+            vec4 r = rnd4(cc, uint(100 + b));
+            if (r.x > DENSITY * (0.2 + 0.8 * Cluster(cc, uint(300 + b)))) continue;
+            float D = cell * (0.30 + 0.70 * r.w);
+            // Relief from three pixels across, the halo from one and a
+            // half: a crater at the edge of resolution is a bright speck in
+            // a photograph, not a dark one.
+            float vis = fw * smoothstep(3.0 * fp, 8.0 * fp, D);
+            float seen = fw * smoothstep(1.5 * fp, 4.0 * fp, D);
+            if (seen <= 0.0) continue;
+            vec2 at = fl + vec2(dx, dy) + 0.12 + 0.76 * r.yz;
+            vec4 r2 = rnd4(cc, uint(200 + b));
+            // Not circles: a slight ellipse and a wobble of the rim, which
+            // is most of what tells a crater from a bubble.
+            vec2 v = (q - at) * cell / (0.5 * D);
+            float ang = r2.y * 6.2831853;
+            vec2 ax = vec2(cos(ang), sin(ang));
+            v = vec2(dot(v, ax), dot(v, vec2(-ax.y, ax.x)) * (1.0 + 0.22 * r2.z));
+            float th = atan(v.y, v.x);
+            float d = length(v) * (1.0 + 0.05 * sin(3.0 * th + 6.2831853 * r2.w)
+                                       + 0.035 * sin(5.0 * th + 17.0 * r2.w));
+            if (d >= 1.0 + EJECTA) continue;
+            // Gardened ground: three in four craters are dimples, about
+            // one in thirty fresh (age^8).
+            float age = r2.x;
+            float a2 = age * age, a4 = a2 * a2;
+            float fresh = a4 * a4;
+            float depth = vis * D * 1000.0 * mix(D_MIN, D_MAX, fresh);
+            if (d < 1.0) bowl = min(bowl, DishProfile(d) * depth);
+            float t = d - 1.0;
+            float rise = exp(-t * t * invW);
+            if (t > 0.0)
             {
-                float bowl = fresh ? d * d : smoothstep(0.0, 1.0, d);
-                hc = depth * (bowl - 1.0) + rim * d * d * d * d;
+                float x = min(1.0, t / EJECTA);
+                rise = 0.55 * rise + 0.45 * (1.0 - x * x * (3.0 - 2.0 * x));
             }
-            else
-            {
-                float k = (d - 1.0) / (fresh ? 0.35 : 0.6);
-                hc = rim * exp(-k * k);
-            }
-            h += wD * hc;
-            if (fresh) a *= 1.0 + 0.08 * wD * exp(-((d - 1.2) * (d - 1.2)) / 0.8);
+            h += depth * RIM * fresh * rise;
+            // Fresh ejecta is immature regolith: bright, out to about a
+            // radius past the rim, fading as the crater ages.
+            float halo = 0.32 * smoothstep(0.45, 1.0, fresh) * seen;
+            if (halo > 0.0) a *= 1.0 + halo * (1.0 - smoothstep(0.6, 2.0, d));
         }
-        cell *= 0.5;
+        h += bowl;
+        band *= 0.5;
     }
     return vec2(h, a);
 }
@@ -2240,7 +2300,9 @@ float H(vec2 wf, float fp)
         lam *= 0.5;
         amp *= 0.56;
     }
-    return h + Craters(w, fp).x;
+    // The craters are drawn at their own depth: the exaggeration is for
+    // the measured relief, which its 237 m samples flatten.
+    return h + Craters(w, fp).x / EXAG;
 }
 
 void main()
@@ -2252,7 +2314,6 @@ void main()
     vec2 wf = vec2(fragTexCoord.x, 1.0 - fragTexCoord.y);
     float fp = uSpan / uRes;                    // km per pixel
     float e = 1.0 / uRes;                       // one pixel, as a fraction
-    const float EXAG = 1.6;
 
     float h0 = H(wf, fp);
     float hx = H(wf + vec2(e, 0.0), fp);
@@ -2400,15 +2461,15 @@ std::vector<float> SplineResample(const std::vector<float>& m, int n, int out)
 // The measured height over a square extent, n x n, row 0 north: the relief
 // tiles where they cover it, else LOLA alone.
 bool MeasuredHeights(double lat, double lon, double extentKm, int n, std::vector<float>* m,
-                     bool* relief)
+                     bool* relief, double scaleLat)
 {
-    *relief = ReliefWindowM(lat, lon, extentKm, n, m);
+    *relief = ReliefWindowM(lat, lon, extentKm, n, m, scaleLat);
     if (*relief) return true;
     const LolaDem* dem = GetLunarDem();
     if (!dem || !dem->IsLoaded()) return false;
     m->resize((size_t)n * n);
     double latSpan = extentKm / 30.32268;
-    double lonSpan = latSpan / std::max(0.2, std::cos(lat * DEG2RAD));
+    double lonSpan = latSpan / std::max(0.2, std::cos(scaleLat * DEG2RAD));
     for (int y = 0; y < n; y++)
         for (int x = 0; x < n; x++)
             (*m)[(size_t)y * n + x] = dem->GlobalBilinearM(lat + latSpan * 0.5 - (y + 0.5) * latSpan / n,
@@ -2437,8 +2498,9 @@ bool SurfaceWindowAvailable()
 }
 
 bool GenerateSurfaceWindowGPU(double latDeg, double lonDeg, double spanKm, int res,
-                              TerrainGpuChain* out, bool* usedRelief)
+                              TerrainGpuChain* out, bool* usedRelief, double scaleLatDeg)
 {
+    const double scaleLat = (scaleLatDeg > 90.0) ? latDeg : scaleLatDeg;
     if (!out || res < 64 || spanKm <= 0.0 || !InitGpu() || Dialect() == DIALECT_100) return false;
     if (!g_surfaceTried)
     {
@@ -2460,13 +2522,13 @@ bool GenerateSurfaceWindowGPU(double latDeg, double lonDeg, double spanKm, int r
     std::vector<float> m;
     bool relief = false;
     int fetchN = std::min(native, dataN);
-    if (!MeasuredHeights(latDeg, lonDeg, extentKm, fetchN, &m, &relief)) return false;
+    if (!MeasuredHeights(latDeg, lonDeg, extentKm, fetchN, &m, &relief, scaleLat)) return false;
     if (!relief)
     {
         // LOLA alone resolves 1.9 km; fetch it at that and let the spline
         // carry it, rather than bilinear facets at the window's size.
         fetchN = std::clamp((int)std::ceil(extentKm / 1.9), 32, 2048);
-        MeasuredHeights(latDeg, lonDeg, extentKm, fetchN, &m, &relief);
+        MeasuredHeights(latDeg, lonDeg, extentKm, fetchN, &m, &relief, scaleLat);
     }
     if (usedRelief) *usedRelief = relief;
 
@@ -2516,7 +2578,7 @@ bool GenerateSurfaceWindowGPU(double latDeg, double lonDeg, double spanKm, int r
         if (TerrainWacGrey(&wac, &ww, &wh))
         {
             double latSpan = extentKm / 30.32268;
-            double lonSpan = latSpan / std::max(0.2, std::cos(latDeg * DEG2RAD));
+            double lonSpan = latSpan / std::max(0.2, std::cos(scaleLat * DEG2RAD));
             for (int y = 0; y < an; y++)
             {
                 double lat = latDeg + latSpan * 0.5 - (y + 0.5) * latSpan / an;
@@ -2552,13 +2614,17 @@ bool GenerateSurfaceWindowGPU(double latDeg, double lonDeg, double spanKm, int r
         o[0] = (float)(ox - std::floor(ox / 4096.0) * 4096.0);
         o[1] = (float)(oy - std::floor(oy / 4096.0) * 4096.0);
     };
-    float noiseO[28], cratO[18], mottO[16];
+    // The craters start just above what the measured relief resolves:
+    // the Kaguya tiles hold a crater of about a kilometre, LOLA alone one
+    // of about four.
+    const double floorKm = relief ? 0.5 : 1.9;
+    float noiseO[28], cratO[24], mottO[16];
     { double s = 0.48; for (int k = 0; k < 14; k++, s *= 0.5) origin(s, noiseO + 2 * k); }
-    { double s = 0.6;  for (int j = 0; j < 9; j++, s *= 0.5) origin(s, cratO + 2 * j); }
+    { double s = floorKm * 1.4 / 0.55; for (int j = 0; j < 12; j++, s *= 0.5) origin(s, cratO + 2 * j); }
     { double s = 2.0;  for (int k = 0; k < 8; k++, s *= 0.5) origin(s, mottO + 2 * k); }
 
     double latSpan = spanKm / 30.32268;
-    double lonSpan = latSpan / std::max(0.2, std::cos(latDeg * DEG2RAD));
+    double lonSpan = latSpan / std::max(0.2, std::cos(scaleLat * DEG2RAD));
     double az = 315.0 * DEG2RAD, el = 35.0 * DEG2RAD;
 
     SavedGl saved = SaveGl();
@@ -2580,7 +2646,8 @@ bool GenerateSurfaceWindowGPU(double latDeg, double lonDeg, double spanKm, int r
         SetV3(sh, "uSun", (float)(std::sin(az) * std::cos(el)), (float)(std::cos(az) * std::cos(el)),
               (float)std::sin(el));
         SetShaderValueV(sh, Loc(sh, "uNoiseO"), noiseO, SHADER_UNIFORM_VEC2, 14);
-        SetShaderValueV(sh, Loc(sh, "uCratO"), cratO, SHADER_UNIFORM_VEC2, 9);
+        SetShaderValueV(sh, Loc(sh, "uCratO"), cratO, SHADER_UNIFORM_VEC2, 12);
+        SetF(sh, "uFloorKm", (float)floorKm);
         SetShaderValueV(sh, Loc(sh, "uMottO"), mottO, SHADER_UNIFORM_VEC2, 8);
     });
     RestoreGl(saved);

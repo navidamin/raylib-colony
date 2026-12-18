@@ -125,11 +125,22 @@ phase numbers (not the project's):
   cursor) and ran off its ground into black -- the wheel now zooms about
   the pointer like a map, the view holds still, the cursor reaches what is
   on screen, and a dive starts from the view as it is.
+- Fixed 2026-12-18, second playtest: the site's craters read as bubbles
+  pasted on (the prototype's: crisp parabolas, one in sixteen black, none
+  of them in the district) -- the surface now carries the chain's crater
+  design (bands from just above the data's floor, age^8 so most are soft
+  dimples, cosine dishes, slightly out of round, clustered, fresh ones
+  bright-haloed, drawn at their own depth), fading in from three pixels,
+  so the district already shows the biggest the site shows; a drag ran off
+  the window's picture onto the 1.3 km globe -- a skirt of pieces of the
+  same surface, in the window's projection, now lies round it (built one a
+  frame: what the screen needs, then a ring beyond it).
 - Open: relief holes (a missing DTM) read as smooth rectangles -- the
   builder should record coverage so the surface synthesizes the missing
-  band there; the relief tiles' JPEG blocks; the synthetic layer is still
-  the prototype's (port the game's regolith); the dive still stretches the
-  district and swaps (phase 2).
+  band there; the relief tiles' JPEG blocks; the clasts, grit and mottle of
+  the game's regolith are not in the surface yet; a release still rebuilds
+  the window in one frame (a hitch); the dive still stretches the district
+  and swaps (phase 2).
 
 ## Recent Completions (2026-09-24)
 

@@ -70,24 +70,33 @@ bool ReliefActive();
 // window.COLONY_RELIEF_URL, set by the deploy, else "relief/").
 void SetReliefSource(const char* dirOrUrl);
 
+// scaleLatDeg, in every call below: the latitude whose cosine widens a
+// window east-west. By default the window's own; a piece of a bigger
+// picture passes the picture's, so the pieces share one projection and
+// meet edge to edge (the one surface's skirts, rendermanager_survey.cpp).
+const double RELIEF_OWN_LAT = 999.0;
+
 // A window's heights in metres on the chain's own frame -- res x res, row 0
 // north, spanKm north-south about the centre and widened by 1/cos(lat) east-
 // west, exactly as RunChainGPU and MakeNoiseFrame frame it. False when the
 // window cannot be drawn from real relief: a tile it needs is still on its
 // way (the browser), or too little of it is covered by measured relief.
 bool ReliefWindowM(double latDeg, double lonDeg, double spanKm, int res,
-                   std::vector<float>* metres);
+                   std::vector<float>* metres, double scaleLatDeg = RELIEF_OWN_LAT);
 
 // Start fetching the tiles a window will need. Free on the desktop; in the
 // browser it lets a flight or a drag hide the download.
-void ReliefPrefetch(double latDeg, double lonDeg, double spanKm);
+void ReliefPrefetch(double latDeg, double lonDeg, double spanKm,
+                    double scaleLatDeg = RELIEF_OWN_LAT);
 
 // Every tile the window needs has arrived or is known to be absent, so a
 // build now is final. A window built before this was built without relief.
-bool ReliefWindowSettled(double latDeg, double lonDeg, double spanKm);
+bool ReliefWindowSettled(double latDeg, double lonDeg, double spanKm,
+                         double scaleLatDeg = RELIEF_OWN_LAT);
 
 // Settled, and covered well enough that ReliefWindowM draws it from real
 // relief rather than handing it back to the synthesizer.
-bool ReliefWindowCovered(double latDeg, double lonDeg, double spanKm);
+bool ReliefWindowCovered(double latDeg, double lonDeg, double spanKm,
+                         double scaleLatDeg = RELIEF_OWN_LAT);
 
 #endif // RELIEF_H

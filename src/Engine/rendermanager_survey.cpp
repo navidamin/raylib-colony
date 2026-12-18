@@ -520,6 +520,13 @@ void RenderManager::SurveyDrawWindowRung(const SiteSelectionController& ctl,
         if (GetGroundStyle() == GroundStyle::SURFACE) ReliefPrefetch(vLat, vLon, span * 1.5);
         else if (span >= RELIEF_MIN_SPAN_KM) ReliefPrefetch(vLat, vLon, span);
     }
+    {
+        // What SurveyDrawGround's picture covers, for the skirt round it.
+        double spanKm = c->windowSpanKm;
+        double zoomMin = SurveyZoomMin(c->level);
+        if (ctl.ZoomK() < 1.0f - 1e-4f && zoomMin > 0.0 && zoomMin < 1.0) spanKm /= zoomMin;
+        SurveyDrawSkirt(*c, vp, WindowTextureSpanKm(spanKm), w, h);
+    }
     SurveyDrawGround(*c, vp, ctl.ZoomK(), w, h);
     if (c->windowSpanKm >= 25.0) FeatureArcsInWindow(*c, vp, w, h, SurveyCursorRect(*c, vp));
     SurveyDrawWindowMarkers(*c, vp, colonies, current);
@@ -632,6 +639,153 @@ void RenderManager::SurveyDrawGround(const SurveyCursor& cursor, const SurveyVie
             DrawTexturePro(*own, osrc, odst, Vector2{ 0, 0 }, 0.0f, WHITE);
         }
     }
+}
+
+// The skirt (rendermanager.h). The window's picture is exactly the screen
+// wide, so any drag -- and the edge of a zoomed-out one -- runs off it; the
+// pieces round it are the same surface, framed in the window's projection
+// (scaleLatDeg) so they meet it and each other edge to edge. A piece the
+// screen needs is built at once, on whatever relief has arrived, and again
+// when the rest is in; the ring beyond waits for its relief, so a piece is
+// built once.
+void RenderManager::ReleaseSkirt()
+{
+    for (SkirtPiece& p : skirtPieces)
+        if (p.target.id != 0) UnloadRenderTexture(p.target);
+    skirtPieces.clear();
+    skirtPieceKm = 0.0f;
+}
+
+void RenderManager::SurveyDrawSkirt(const SurveyCursor& cursor, const SurveyViewport& vp,
+                                    float coveredKm, int w, int h)
+{
+    if (GetGroundStyle() != GroundStyle::SURFACE || !SurfaceWindowAvailable()
+        || !TerrainChainOnGpu() || cursor.windowSpanKm <= 0.0)
+        return;
+    const float pieceKm = WindowTextureSpanKm(cursor.windowSpanKm) * 0.5f;
+    if (cursor.windowLatDeg != skirtLat || cursor.windowLonDeg != skirtLon
+        || pieceKm != skirtPieceKm)
+    {
+        ReleaseSkirt();
+        skirtLat = cursor.windowLatDeg;
+        skirtLon = cursor.windowLonDeg;
+        skirtPieceKm = pieceKm;
+    }
+    const double S = pieceKm;
+    const float pxPerKm = vp.height / (float)cursor.windowSpanKm;
+    const Vector2 vc = { vp.x + vp.width * 0.5f, vp.y + vp.height * 0.5f };
+    // The screen, in the window's km (x east, y north).
+    double xMin = -vc.x / pxPerKm, xMax = (w - vc.x) / pxPerKm;
+    double yMin = (vc.y - h) / pxPerKm, yMax = vc.y / pxPerKm;
+    int i0 = (int)std::floor(xMin / S), i1 = (int)std::floor(xMax / S);
+    int j0 = (int)std::floor(yMin / S), j1 = (int)std::floor(yMax / S);
+    const double half = coveredKm * 0.5 + 1e-3;
+    auto covered = [&](int i, int j) {
+        return i * S >= -half && (i + 1) * S <= half && j * S >= -half && (j + 1) * S <= half;
+    };
+    auto find = [&](int i, int j) -> SkirtPiece* {
+        for (SkirtPiece& p : skirtPieces) if (p.i == i && p.j == j) return &p;
+        return nullptr;
+    };
+    auto centre = [&](int i, int j, double* lat, double* lon) {
+        SurveyCursor at = cursor;
+        at.offsetXKm = (i + 0.5) * S;
+        at.offsetYKm = (j + 0.5) * S;
+        SurveyCursorLatLon(at, lat, lon);
+        return std::fabs(*lat) < 84.0;
+    };
+    const double extentKm = S * 1.5;      // what GenerateSurfaceWindowGPU reads
+    const double now = GetTime();
+
+    // Draw what is there; pick the nearest piece that is missing, or stale.
+    int wantI = 0, wantJ = 0;
+    double wantD = 1e30;
+    bool want = false;
+    for (int j = j0; j <= j1; j++)
+    {
+        for (int i = i0; i <= i1; i++)
+        {
+            if (covered(i, j)) continue;
+            double lat = 0.0, lon = 0.0;
+            if (!centre(i, j, &lat, &lon)) continue;
+            double d = std::hypot((i + 0.5) * S - (xMin + xMax) * 0.5,
+                                  (j + 0.5) * S - (yMin + yMax) * 0.5);
+            SkirtPiece* p = find(i, j);
+            if (p)
+            {
+                p->lastUsed = now;
+                float side = (float)S * pxPerKm;
+                Rectangle src = { 0, 0, (float)p->target.texture.width,
+                                  (float)p->target.texture.height };
+                Rectangle dst = { vc.x + (float)(i * S) * pxPerKm,
+                                  vc.y - (float)((j + 1) * S) * pxPerKm, side, side };
+                DrawTexturePro(p->target.texture, src, dst, Vector2{ 0, 0 }, 0.0f, WHITE);
+                if (!p->reliefPending) continue;
+                if (!ReliefWindowSettled(lat, lon, extentKm, skirtLat)) continue;
+                if (!ReliefWindowCovered(lat, lon, extentKm, skirtLat))
+                {
+                    p->reliefPending = false;
+                    continue;
+                }
+            }
+            if (d < wantD) { wantD = d; wantI = i; wantJ = j; want = true; }
+        }
+    }
+    // Nothing on screen wanting: the ring a piece beyond it, once its
+    // relief is in and the window's own picture is built, a few a second.
+    LunarPoint here;
+    here.latDeg = cursor.windowLatDeg;
+    here.lonDeg = cursor.windowLonDeg;
+    if (!want && now - skirtLastBuild > 0.1
+        && CachedTerrainWindow(here, WindowTextureSpanKm(cursor.windowSpanKm)))
+    {
+        for (int j = j0 - 1; j <= j1 + 1; j++)
+        {
+            for (int i = i0 - 1; i <= i1 + 1; i++)
+            {
+                if (covered(i, j) || find(i, j)) continue;
+                double lat = 0.0, lon = 0.0;
+                if (!centre(i, j, &lat, &lon)) continue;
+                ReliefPrefetch(lat, lon, extentKm, skirtLat);
+                if (!ReliefWindowSettled(lat, lon, extentKm, skirtLat)) continue;
+                double d = std::hypot((i + 0.5) * S - (xMin + xMax) * 0.5,
+                                      (j + 0.5) * S - (yMin + yMax) * 0.5);
+                if (d < wantD) { wantD = d; wantI = i; wantJ = j; want = true; }
+            }
+        }
+    }
+    if (!want) return;
+
+    double lat = 0.0, lon = 0.0;
+    centre(wantI, wantJ, &lat, &lon);
+    int res = std::max(64, (TerrainGpuWindowRes(GetScreenWidth()) * 3 / 8) & ~7);
+    TerrainGpuChain chain;
+    bool relief = false;
+    if (!GenerateSurfaceWindowGPU(lat, lon, S, res, &chain, &relief, skirtLat)) return;
+    skirtLastBuild = GetTime();
+    SkirtPiece* p = find(wantI, wantJ);
+    if (!p)
+    {
+        // At most sixteen: the least recently drawn goes.
+        if (skirtPieces.size() >= 16)
+        {
+            auto old = std::min_element(skirtPieces.begin(), skirtPieces.end(),
+                [](const SkirtPiece& a, const SkirtPiece& b) { return a.lastUsed < b.lastUsed; });
+            if (old->target.id != 0) UnloadRenderTexture(old->target);
+            skirtPieces.erase(old);
+        }
+        skirtPieces.push_back(SkirtPiece{});
+        p = &skirtPieces.back();
+        p->i = wantI;
+        p->j = wantJ;
+    }
+    else if (p->target.id != 0)
+    {
+        UnloadRenderTexture(p->target);
+    }
+    p->target = chain.color[0];
+    p->lastUsed = now;
+    p->reliefPending = !ReliefWindowSettled(lat, lon, extentKm, skirtLat);
 }
 
 // While the ground is dragged, the picture built for the window slides

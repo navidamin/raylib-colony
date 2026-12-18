@@ -442,7 +442,10 @@ lattices are the Moon's, so the site is the district's own ground seen
 closer. GPU with GLSL 330 / ES 3.00 only; elsewhere the chain draws.
 The log says `one surface on real relief|LOLA`. `terrain_probe --north`
 holds its window against the mosaic and fails if it is upside down (CI
-runs it: it was, for its first day). Prototype and numbers:
+runs it: it was, for its first day); `terrain_probe --surface KM` writes
+one window to a PNG. Round a window rung's picture lies a skirt of pieces
+of the same surface in the window's projection (`SurveyDrawSkirt`,
+`scaleLatDeg`), so a drag uncovers ground, not the globe. Prototype and numbers:
 `tools/onesurface/` (`one_surface`); plan: ROADMAP_IMMINENT.md, "The
 Ladder Overhaul".
 

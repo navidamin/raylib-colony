@@ -309,12 +309,13 @@ struct Extent
     double latTop, latSpan, lon0, lonSpan;
 };
 
-Extent ExtentOf(double latDeg, double lonDeg, double spanKm)
+Extent ExtentOf(double latDeg, double lonDeg, double spanKm, double scaleLatDeg)
 {
     const double D2R = 3.14159265358979323846 / 180.0;
     Extent e;
     e.latSpan = spanKm / MOON_KM_PER_DEG;
-    e.lonSpan = e.latSpan / std::max(0.2, std::cos(latDeg * D2R));
+    double sl = (scaleLatDeg > 90.0) ? latDeg : scaleLatDeg;
+    e.lonSpan = e.latSpan / std::max(0.2, std::cos(sl * D2R));
     e.latTop = latDeg + e.latSpan * 0.5;
     e.lon0 = lonDeg - e.lonSpan * 0.5;
     return e;
@@ -434,11 +435,11 @@ void SetReliefSource(const char* dirOrUrl)
     g_tiles.clear();
 }
 
-void ReliefPrefetch(double latDeg, double lonDeg, double spanKm)
+void ReliefPrefetch(double latDeg, double lonDeg, double spanKm, double scaleLatDeg)
 {
     if (!ReliefActive()) return;
     std::lock_guard<std::recursive_mutex> hold(g_lock);
-    Extent e = ExtentOf(latDeg, lonDeg, spanKm);
+    Extent e = ExtentOf(latDeg, lonDeg, spanKm, scaleLatDeg);
     int level = LevelFor(e, spanKm);
     ForEachTile(e, level, [&](int r, int c) { Request(level, r, c); });
 }
@@ -452,10 +453,10 @@ struct Census
     int want = 0, ready = 0;
     bool settled = true;
 };
-Census Count(double latDeg, double lonDeg, double spanKm)
+Census Count(double latDeg, double lonDeg, double spanKm, double scaleLatDeg)
 {
     Census n;
-    Extent e = ExtentOf(latDeg, lonDeg, spanKm);
+    Extent e = ExtentOf(latDeg, lonDeg, spanKm, scaleLatDeg);
     int level = LevelFor(e, spanKm);
     double now = Now();
     ForEachTile(e, level, [&](int r, int c) {
@@ -474,23 +475,23 @@ Census Count(double latDeg, double lonDeg, double spanKm)
 }
 } // namespace
 
-bool ReliefWindowSettled(double latDeg, double lonDeg, double spanKm)
+bool ReliefWindowSettled(double latDeg, double lonDeg, double spanKm, double scaleLatDeg)
 {
     if (!ReliefActive()) return true;
     std::lock_guard<std::recursive_mutex> hold(g_lock);
-    return Count(latDeg, lonDeg, spanKm).settled;
+    return Count(latDeg, lonDeg, spanKm, scaleLatDeg).settled;
 }
 
-bool ReliefWindowCovered(double latDeg, double lonDeg, double spanKm)
+bool ReliefWindowCovered(double latDeg, double lonDeg, double spanKm, double scaleLatDeg)
 {
     if (!ReliefActive()) return false;
     std::lock_guard<std::recursive_mutex> hold(g_lock);
-    Census n = Count(latDeg, lonDeg, spanKm);
+    Census n = Count(latDeg, lonDeg, spanKm, scaleLatDeg);
     return n.settled && n.want > 0 && (double)n.ready / n.want >= MIN_COVERAGE;
 }
 
 bool ReliefWindowM(double latDeg, double lonDeg, double spanKm, int res,
-                   std::vector<float>* metres)
+                   std::vector<float>* metres, double scaleLatDeg)
 {
     if (!metres || res < 8 || spanKm <= 0.0) return false;
     if (!ReliefActive()) return false;
@@ -498,7 +499,7 @@ bool ReliefWindowM(double latDeg, double lonDeg, double spanKm, int res,
     if (!dem || !dem->IsLoaded()) return false;
 
     std::lock_guard<std::recursive_mutex> hold(g_lock);
-    Extent e = ExtentOf(latDeg, lonDeg, spanKm);
+    Extent e = ExtentOf(latDeg, lonDeg, spanKm, scaleLatDeg);
     int level = LevelFor(e, spanKm);
     // Every tile asked for first, then looked up: on the desktop a request
     // can let an older tile go, and a pointer taken before it would dangle.

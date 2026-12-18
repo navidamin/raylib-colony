@@ -162,6 +162,33 @@ int NorthCheck(double lat, double lon)
     return ok ? 0 : 1;
 }
 
+// One one-surface window, as the game would build it, to a PNG.
+int SurfaceShot(double lat, double lon, double spanKm, int res, const std::string& out)
+{
+    if (!SurfaceWindowAvailable())
+    {
+        std::printf("surface: unavailable here (needs the GPU path, GLSL 330)\n");
+        return 1;
+    }
+    TerrainGpuChain chain;
+    double t0 = GetTime();
+    bool relief = false;
+    if (!GenerateSurfaceWindowGPU(lat, lon, spanKm, res, &chain, &relief))
+    {
+        std::printf("surface: GenerateSurfaceWindowGPU failed\n");
+        return 1;
+    }
+    double ms = (GetTime() - t0) * 1000.0;
+    Image img = LoadImageFromTexture(chain.color[0].texture);
+    UnloadTerrainGpuChain(&chain);
+    std::string path = TextFormat("%s/surface_%.0fkm.png", out.c_str(), spanKm);
+    ExportImage(img, path.c_str());
+    UnloadImage(img);
+    std::printf("surface: %.3f, %.3f  %.1f km at %d px  %s  %.0f ms -> %s\n",
+                lat, lon, spanKm, res, relief ? "real relief" : "LOLA only", ms, path.c_str());
+    return 0;
+}
+
 } // namespace
 
 int main(int argc, char** argv)
@@ -173,6 +200,7 @@ int main(int argc, char** argv)
     bool site = true;
     int subFloor = -1, crisp = -1;
     bool north = false;
+    double surfaceKm = 0.0;
     for (int i = 1; i < argc; i++)
     {
         std::string a = argv[i];
@@ -186,16 +214,17 @@ int main(int argc, char** argv)
         else if (a == "--subfloor" && next) subFloor = std::atoi(argv[++i]);
         else if (a == "--crisp" && next) crisp = std::atoi(argv[++i]);
         else if (a == "--north") north = true;
+        else if (a == "--surface" && next) surfaceKm = std::atof(argv[++i]);
         else
         {
             std::printf("usage: terrain_probe [--lat L] [--lon L] [--res N] "
                         "[--subfloor 0|1] [--crisp 0|1] "
-                        "[--out DIR] [--site 0|1] [--path cpu|gpu|both] [--north]\n");
+                        "[--out DIR] [--site 0|1] [--path cpu|gpu|both] [--north] [--surface KM]\n");
             return (a == "--help" || a == "-h") ? 0 : 1;
         }
     }
 
-    if (north)
+    if (north || surfaceKm > 0.0)
     {
         // The one surface, on the GPU, whatever the machine would choose:
         // both are read once, before anything asks.
@@ -212,6 +241,13 @@ int main(int argc, char** argv)
     SetConfigFlags(FLAG_WINDOW_HIDDEN);
     InitWindow(320, 240, "terrain_probe");
 
+    if (surfaceKm > 0.0)
+    {
+        int rc = SurfaceShot(lat, lon, surfaceKm, res > 0 ? res : 1024, out);
+        UnloadTerrainGpu();
+        CloseWindow();
+        return rc;
+    }
     if (north)
     {
         int rc = NorthCheck(lat, lon);

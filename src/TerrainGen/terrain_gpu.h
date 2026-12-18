@@ -138,9 +138,13 @@ bool TerrainGpuHalve(TerrainGpuChain* chain);
 // square in km). False where it cannot run: no GPU path, WebGL1 (its
 // hash needs uint), or the shader failed -- the caller draws the chain.
 // usedRelief says whether the relief tiles covered it (else LOLA alone).
+// scaleLatDeg: the latitude whose cosine widens it east-west -- its own
+// by default (999); a piece of a bigger picture passes the picture's, so
+// the pieces share one projection and meet edge to edge.
 bool SurfaceWindowAvailable();
 bool GenerateSurfaceWindowGPU(double latDeg, double lonDeg, double spanKm, int res,
-                              TerrainGpuChain* out, bool* usedRelief = nullptr);
+                              TerrainGpuChain* out, bool* usedRelief = nullptr,
+                              double scaleLatDeg = 999.0);
 
 // The chain's two unlit fields on the GPU -- the same contract as
 // GenerateTerrainFields (terrain_synthesis.h), and the same fields, from

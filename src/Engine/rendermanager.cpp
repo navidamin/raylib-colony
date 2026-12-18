@@ -525,6 +525,9 @@ void RenderManager::DrawColonyView(Camera2D camera, Colony* colony, Planet* plan
                                    std::vector<Colony*>& colonies, InputManager& inputManager,
                                    TimeManager& timeManager, Road* selectedRoad,
                                    bool buildRoadMode, Sect* roadBuildStartSect) {
+    // The ladder's skirt is the ladder's: off it, its pieces are memory.
+    if (!skirtPieces.empty()) ReleaseSkirt();
+
     // Start drawing with camera transformation
     BeginMode2D(camera);
 
@@ -810,6 +813,7 @@ void RenderManager::UnloadTerrainLevels()
         if (!e.valid) continue;
         ReleaseTerrainEntry(e);
     }
+    ReleaseSkirt();
     UnloadTerrainGpu();
 
     for (int i = 0; i < 3; i++) terrainLevels[i] = {0};

@@ -201,6 +201,25 @@ private:
     void SurveyDrawPanBackdrop(const SiteSelectionController& ctl, int w, int h);
     void SurveyDrawGround(const SurveyCursor& cursor, const SurveyViewport& viewport,
                           float zoomK, int w, int h);
+    // The one surface's skirt: pieces of ground round a window rung's
+    // picture, in the window's own projection, so a drag uncovers ground
+    // and not the globe. Each is a quarter of the picture, at a little
+    // over a third of its pixels; built one a frame, the visible first,
+    // then a ring beyond the screen; dropped when the window moves.
+    struct SkirtPiece
+    {
+        int i = 0, j = 0;                   // window km / piece side, floored
+        RenderTexture2D target = {};
+        bool reliefPending = false;
+        double lastUsed = 0.0;
+    };
+    std::vector<SkirtPiece> skirtPieces;
+    double skirtLat = 0.0, skirtLon = 0.0;
+    float skirtPieceKm = 0.0f;
+    double skirtLastBuild = 0.0;
+    void SurveyDrawSkirt(const SurveyCursor& cursor, const SurveyViewport& viewport,
+                         float coveredKm, int w, int h);
+    void ReleaseSkirt();
     void SurveyDrawRegionCard(const RegionIdentity& id, int level, int px, int py, int pw,
                               const char* hoverKey, float psrKm);
     void SurveyDrawLevelCard(int level, const GroundStats& g,
