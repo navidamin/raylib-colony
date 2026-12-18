@@ -2253,8 +2253,12 @@ Three rules learned building it:
   marching squares on cell centres): dim at 0.40, bright at the gate. The
   legend is the same ramp, ticked where the lines fall. Dump the cell values
   before tuning (`preview.sh --hole I,J,M` rebuilds any map exactly). The
-  ramp can only show the spread the model has: the far term lifts every cell
-  by 0.15 per hole, and the near term falls over 9 of 28 cells.
+  ramp can only show the spread the model has, and that was the larger half
+  of the fix: at the old far term (0.15 per hole, everywhere) and near radius
+  (9 of 28 cells) holes merged into one blob whatever the colours. The model
+  was tightened to 0.10 and 6 cells (`dash_knowledge.h`); the same four holes
+  now span 0.25 to 0.84, and the 0.40 contour outlines the ground the holes
+  actually reach.
 - **A line between a chip and a button is squeezed, never overrun.** The
   status row's text gets the room left after the chip and the control, and a
   horizontal scale if it needs one. "10/13 · pick a depth" ran under CANCEL

@@ -207,8 +207,9 @@ only drawn behind `hud->callouts`, which this console leaves off. A bed labelled
 "0 – 200 m" when it is 0 – 12 m is a lie waiting for someone to switch them on.
 
 **What it looks like, measured.** Nine spread holes take the block from
-undulating INFERRED ground to 100% MEASURED with the interfaces visibly
-re-fitted, and Holo3D's visual diff stays at 1.15% because the harness never
+undulating INFERRED ground past the 95% MEASURED gate with the interfaces
+visibly re-fitted (since the model was tightened they clear it only just --
+0.954 for a 3x3 grid -- and a badly spread nine fall short), and Holo3D's visual diff stays at 1.15% because the harness never
 calls `Holo3D_SetGround` — the reference's five beds are still what it draws.
 
 ## A hole's life on the console

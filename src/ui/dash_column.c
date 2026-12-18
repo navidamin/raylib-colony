@@ -293,11 +293,10 @@ static Color DashLerpC(Color a, Color b, float t)
                    (unsigned char)(a.b + (b.b - a.b) * t), 255};
 }
 
-/* THE RAMP IS CONTINUOUS, AND STEEP. A worked block spends almost all its
- * life inside one tier: four holes leave every cell between 0.40 and 0.86,
- * all of it "indicated" -- each hole lifts the whole block by the far term
- * and its near term falls over a third of the map. Stepped by tier, that
- * spread was one teal sheet. So brightness follows confidence all the way up
+/* THE RAMP IS CONTINUOUS, AND STEEP. A worked block spends much of its life
+ * inside one tier (four holes span 0.25 to 0.84 even with the tightened
+ * model, and spanned 0.40 to 0.86 -- all "indicated" -- before it), and
+ * stepped by tier that spread was one teal sheet. So brightness follows confidence all the way up
  * (0.40 and 0.86 are far apart in light), and the tiers are drawn as what
  * they are -- boundaries -- by the contour lines over the cells. MEASURED is
  * the one step left: the accent itself, a notch above the ramp's top. */

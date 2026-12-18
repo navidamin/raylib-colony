@@ -1,9 +1,8 @@
 /* dash_knowledge.h — what the console knows.
  *
- * The same model as src/Survey/survey_knowledge.{h,cpp}, in C so the console
- * library can use it. Constants and formulas are transcribed, not re-derived;
- * the two must never disagree about the same rock. When the old console
- * retires (C7) that C++ copy goes and this is the one.
+ * The one copy of the model. It began as a transcription of
+ * src/Survey/survey_knowledge.{h,cpp}; that twin is gone (see
+ * docs/design/graveyard/survey-knowledge-cpp-twin.md), so this is tuned alone.
  *
  * A borehole does not illuminate. It CONSTRAINS A MODEL, and a model is one
  * object: drill anywhere and every section gets better. So the fog has no
@@ -25,9 +24,16 @@ extern "C" {
 #endif
 
 #define DK_LATTICE      28
-#define DK_K_NEAR       0.68f    /* what one hole settles where it stands   */
-#define DK_K_FAR        0.15f    /* and what it still says from anywhere    */
-#define DK_K_RADIUS     9.0f     /* cells over which the near term falls    */
+/* TIGHTENED so a hole reads as a place. At 0.68 / 0.15 / 9 every hole lifted
+ * the whole block by 0.15 and spread over a third of it: four holes left all
+ * 784 cells between 0.40 and 0.86, one tier, and the knowledge map was one
+ * teal sheet with no hole standing out. At 0.80 / 0.10 / 6 the same four
+ * holes span 0.25 to 0.84, and WHERE a hole goes matters: a 3x3 grid of
+ * full-depth holes still clears the MEASURED gate (0.954), a badly spread
+ * nine does not. One hole now says 0.24 of the block, not 0.40. */
+#define DK_K_NEAR       0.80f    /* what one hole settles where it stands   */
+#define DK_K_FAR        0.10f    /* and what it still says from anywhere    */
+#define DK_K_RADIUS     6.0f     /* cells over which the near term falls    */
 #define DK_K_BELOW      0.20f    /* what it says about ground it never met  */
 /* Over what depth it drops to that -- AS A FRACTION OF THE COLUMN. It was
  * 230 m absolute, tuned when the block was 2 km deep, and then run against a
@@ -38,7 +44,7 @@ extern "C" {
 #define DK_K_FULL       0.95f    /* fog at 5% is confidence 1               */
 #define DK_DELIN_GATE   0.95f    /* MEASURED, and the gate isolate waits on */
 
-/* The model saturates long before this: seven well-spread full-depth holes
+/* The model saturates long before this: nine well-spread full-depth holes
  * clear the MEASURED gate and confidence is capped at 1, so a hole past the
  * cap could not move any output even if it were stored. */
 #define DK_HOLES_MAX 64

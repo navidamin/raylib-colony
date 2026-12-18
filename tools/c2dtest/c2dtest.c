@@ -557,9 +557,10 @@ int main(int argc, char **argv)
 
     printf("\n== 16. delineation: what the console knows ==\n");
     {
-        /* The claims are the design's own (survey_knowledge.h): about seven
-           well-spread full-depth holes clear 95%, a 3x3 grid reaches 99.8%,
-           and shallow holes alone plateau. */
+        /* The claims are the design's own (dash_knowledge.h): a 3x3 grid of
+           full-depth holes clears the 95% gate -- only just, so where the
+           holes go matters -- one hole is far short of it, and shallow holes
+           alone plateau. */
         DashKnowledge k;
         DashKnow_Clear(&k);
         CHECK(DashKnow_Delineation(&k, DK_LATTICE, DRILL_TARGET_M) == 0.0f,
@@ -582,7 +583,8 @@ int main(int argc, char **argv)
                                  (b + 0.5f) / 3.0f * DK_LATTICE, DRILL_TARGET_M);
         const float grid = DashKnow_Delineation(&k, DK_LATTICE, DRILL_TARGET_M);
         printf("    3x3 grid: %.3f (%s)\n", grid, DashKnow_Tier(&k, DK_LATTICE, DRILL_TARGET_M));
-        CHECK(grid > 0.99f, "a 3x3 grid all but settles the block");
+        CHECK(grid >= DK_DELIN_GATE && grid < 0.99f,
+              "a 3x3 grid clears the gate, and only just");
         CHECK(DashKnow_IsMeasured(&k, DK_LATTICE, DRILL_TARGET_M), "and unlocks isolate");
 
         /* DEPTH MATTERS: the same five holes, shallow against full-depth.

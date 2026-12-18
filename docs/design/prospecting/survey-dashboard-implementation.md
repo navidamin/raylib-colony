@@ -544,7 +544,9 @@ bug fix, so it is recorded rather than guessed at.
 **Verified by test** — `tools/c2dtest/c2dtest.sh` sections 15-17: the click
 loop and the heat coupling, delineation against the design's own claims (a
 3x3 grid reaches 0.998, one hole 0.396, three spread holes beat one central
-one), and the depth control stopping where it was asked to.
+one), and the depth control stopping where it was asked to. *Since tightened
+in `dash_knowledge.h`: a 3x3 grid now just clears the gate at 0.954, one
+hole says 0.238.*
 
 ### C1 — as built
 
