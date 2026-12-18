@@ -3397,9 +3397,11 @@ static float SurveyGroundDepth01(void* ctx, int boundary, float u, float v)
     return g->SampleDepth(boundary, u, v) / g->ColumnM();
 }
 
-static void FeedSurveyConsole(ProspectingSystem* ps, SurveyDashState* dash)
+static void FeedSurveyConsole(ProspectingSystem* ps, SurveyDashState* dash,
+                              const char* unitMessage)
 {
     SurveyDashFeed feed = {};
+    feed.unitMessage = unitMessage;
     feed.tier = ps->GetTier();
     feed.toolCount = static_cast<int>(SurveyTool::COUNT);
     if (feed.toolCount > SURVEY_DASH_TOOLS_MAX) feed.toolCount = SURVEY_DASH_TOOLS_MAX;
@@ -3413,13 +3415,6 @@ static void FeedSurveyConsole(ProspectingSystem* ps, SurveyDashState* dash)
         feed.tool[i].icon  = SurveyToolIcon(t);
         feed.tool[i].built = info.built;
         feed.tool[i].isDrill = (t == SurveyTool::DRILL);
-        /* PLACEHOLDER, and the only one left on the console. Nothing in the
-           game costs a survey tool in power, time or crew yet; these are the
-           reference's own numbers so the block has something to show. */
-        static const int kStats[5][3] = {{4,3,2},{2,5,3},{3,6,4},{5,2,1},{3,4,3}};
-        feed.tool[i].power = kStats[i % 5][0];
-        feed.tool[i].time  = kStats[i % 5][1];
-        feed.tool[i].crew  = kStats[i % 5][2];
     }
     feed.selectedTool = static_cast<int>(ps->Survey().SelectedTool());
 
@@ -3472,30 +3467,23 @@ void RenderManager::DrawModularUnitView(Unit* unit, TimeManager& timeManager)
     // Full dark background
     DrawRectangle(0, 0, screenWidth, screenHeight, EXT_SCREEN_BG);
 
-    DrawUnitTopBar(unit, timeManager);
-    DrawUnitBottomBar(unit);
-
-    /* THE SURVEY CONSOLE TAKES THE WHOLE SCREEN between the two bars.
-       It is not a centre panel with chrome either side of it: the module
-       selector moves into its own bar along the top and the control panel's
-       actions move there with it, which is what pays for the block being
-       twice the size it was. Scoped to prospecting (and, when it is ported,
-       excavation) by the design's own decision 7 -- the look does not
-       propagate to the other modules yet, so every other module still draws
-       the three-column view underneath. */
+    /* THE SURVEY CONSOLE TAKES THE WHOLE WINDOW under one header (A3). It is
+       not a centre panel with chrome either side of it: the unit's bar, the
+       module selector and the unit's actions are one header, and the status
+       strip and message bar under the console are gone -- which is what pays
+       for the block being the size it is. Scoped to prospecting (and, when it
+       is ported, excavation) by the design's own decision 7 -- the look does
+       not propagate to the other modules yet, so every other module still
+       draws the three-column view between the two bars. */
     if (SurveyConsoleModule(unit))
     {
-        Rectangle region = { 0.0f, static_cast<float>(EXT_TOP_BAR_H),
-                             static_cast<float>(screenWidth),
-                             static_cast<float>(screenHeight - EXT_TOP_BAR_H - EXT_BOTTOM_BAR_H) };
-        /* The ported console (src/ui/), drawn in its own fixed 1536x1024
-           design space and letterboxed in. The old screen-space panel is
-           still below for the module bar; the two coexist until the
-           Dashboard chrome is ported and the old one can be retired with its
-           graveyard record. */
-        DrawSurveyModuleBar(unit, { region.x, region.y, region.width, 34.0f });
-        Rectangle console = { region.x, region.y + 34.0f,
-                              region.width, region.height - 34.0f };
+        DrawSurveyHeader(unit, timeManager);
+        /* The ported console (src/ui/), drawn in its own fixed 1536x796
+           design space and fitted in: 1280 x 664 takes it at 0.833 with
+           nothing to spare. */
+        Rectangle console = { 0.0f, static_cast<float>(EXT_TOP_BAR_H),
+                              static_cast<float>(screenWidth),
+                              static_cast<float>(screenHeight - EXT_TOP_BAR_H) };
         /* The console's state belongs to the MODULE, not to the renderer:
            each prospecting unit keeps its own hole, log and turned block,
            and finds them again when the player comes back to it. */
@@ -3506,7 +3494,10 @@ void RenderManager::DrawModularUnitView(Unit* unit, TimeManager& timeManager)
            the block could not have re-fitted even if it had been reading the
            real ground. */
         ps->Survey().Step(GetFrameTime());
-        FeedSurveyConsole(ps, dash);
+        /* the unit's message, while it is showing: it has no bar of its own
+           under the console any more, so it goes into the console's log */
+        const UIMessage& um = unit->GetCurrentMessage();
+        FeedSurveyConsole(ps, dash, (um.opacity > 0.0f && !um.text.empty()) ? um.text.c_str() : nullptr);
         /* ColonyGetMousePosition, not raylib's: on a touch screen the shell
            publishes the last touch and never clears it, so a tap reads as a
            hover that stays -- which is the only hover a phone has. Read
@@ -3545,6 +3536,9 @@ void RenderManager::DrawModularUnitView(Unit* unit, TimeManager& timeManager)
             ps->Survey().SelectTool(static_cast<SurveyTool>(picked));
         return;
     }
+
+    DrawUnitTopBar(unit, timeManager);
+    DrawUnitBottomBar(unit);
 
     DrawUnitModuleList(unit);
     DrawUnitModuleCenter(unit);
@@ -5968,121 +5962,189 @@ static void ProsDrawTraceBlock(ProspectingSystem* ps, const BlockModelGeom& g,
 
 
 /* =====================================================================
-   THE MODULE BAR -- horizontal, along the top of the console
+   THE CONSOLE'S HEADER -- one bar for the unit, its modules and its means
    ---------------------------------------------------------------------
-   The unit's module selector moves out of the left column and becomes a
-   row of tabs across the top. Prospecting is one of five modules and the
-   console is what one of them looks like; the bar is how you leave it.
-   It is the only element up here that belongs to the UNIT rather than to
-   prospecting, which is why it runs the full width rather than sitting
-   inside a panel.
+   A3 folds three bands into one. The survey console used to sit under the
+   unit's top bar AND a module bar of its own, over a status strip and a
+   message bar -- 208 of the window's 720 rows spent on chrome, and the
+   console letterboxed into what was left. Now:
 
-   IT ALSO CARRIES THE UNIT'S ACTIONS, and that is a decision the design
-   did not have to make. The browser prototype had no tier, no upgrade
-   and no power switch, because it was not inside a game. The game's
-   CONTROL PANEL held them, and the console takes that column's space --
-   so they come here, right-aligned, for the same reason the tabs are
-   here: they are the unit speaking, not the instrument.
+     left    the unit's chip (a tap goes back to the unit), its name, and
+             ONLINE with the day under it
+     middle  the unit's modules as tabs -- prospecting is one of five, and
+             the tabs are how you leave it
+     right   the module's state and tier, the unit's energy (stored, and
+             the module's draw), UPGRADE when one is open, and the menu
+
+   What the bands below used to carry: the unit's messages go into the
+   console's own log, where the ticker shows them (SurveyDashFeed::
+   unitMessage); the status strip's SWEEP / CORES / SURVEY went with it --
+   see docs/design/graveyard/console-window-chrome.md.
    ===================================================================== */
-void RenderManager::DrawSurveyModuleBar(Unit* unit, Rectangle bar)
+static const Color HD_LINE   = {0x12, 0x29, 0x3a, 255};
+static const Color HD_EDGE   = {0x17, 0x32, 0x44, 255};
+static const Color HD_EDGE2  = {0x1f, 0x4a, 0x60, 255};
+static const Color HD_EDGE3  = {0x2a, 0x6a, 0x82, 255};
+static const Color HD_SEL    = {0x0c, 0x27, 0x35, 255};
+static const Color HD_BRIGHT = {0xe6, 0xf7, 0xff, 255};
+static const Color HD_TAB    = {0x9a, 0xb6, 0xc8, 255};
+static const Color HD_OFF    = {0x5f, 0x7d, 0x92, 255};
+static const Color HD_DIM    = {0x7d, 0x9b, 0xb0, 255};
+static const Color HD_SOFT   = {0x8f, 0xd6, 0xff, 255};
+static const Color HD_CYAN   = {0x35, 0xd8, 0xee, 255};
+
+static void HdBox(Rectangle r, Color fill, Color edge)
+{
+    if (fill.a) DrawRectangleRounded(r, 0.22f, 6, fill);
+    DrawRectangleRoundedLinesEx(r, 0.22f, 6, 1.0f, edge);
+}
+
+/* letter-spaced text, which raylib only does as a per-glyph spacing */
+static float HdMeasure(const Font& f, const char* t, float size, float track)
+{
+    return MeasureTextEx(f, t, size, track).x;
+}
+
+void RenderManager::DrawSurveyHeader(Unit* unit, TimeManager& timeManager)
 {
     const Font& headerFont = fontsLoaded ? uiHeaderFont : GetFontDefault();
     const Font& bodyFont = fontsLoaded ? uiFont : GetFontDefault();
-    const float sp = 1.0f;
     const Vector2 mouse = ColonyGetMousePosition();
+    const bool press = IsMouseButtonPressed(MOUSE_BUTTON_LEFT);
+    const float h = static_cast<float>(EXT_TOP_BAR_H), midY = h * 0.5f;
 
-    DrawRectangleRounded(bar, 0.35f, 6, SC_PANEL);
-    DrawRectangleRoundedLinesEx(bar, 0.35f, 6, 1.5f, SC_LINE);
+    DrawRectangle(0, 0, screenWidth, EXT_TOP_BAR_H, {0x05, 0x0d, 0x14, 255});
+    DrawLineEx({0.0f, h - 0.5f}, {static_cast<float>(screenWidth), h - 0.5f}, 1.0f, HD_LINE);
 
-    // The way back to the unit, first and smallest: a chip, not a tab, so it
-    // never reads as a sixth module.
-    Rectangle back = { bar.x + 6.0f, bar.y + 5.0f, 30.0f, bar.height - 10.0f };
-    bool backHover = CheckCollisionPointRec(mouse, back);
-    DrawRectangleRounded(back, 0.3f, 4, backHover ? SC_BOX_FILL : SC_PANEL);
-    DrawRectangleRoundedLinesEx(back, 0.3f, 4, 1.0f, SC_LINE);
-    ExtDrawIcon(ExtIcon::OVERVIEW, back.x + 15.0f, back.y + back.height * 0.5f, 7.0f,
-                backHover ? SC_ACCENT : SC_DIM);
-    if (backHover && IsMouseButtonPressed(MOUSE_BUTTON_LEFT))
+    // ---- the unit: its chip is the way back to it ----
+    UnitIdentity identity = ExtUnitIdentity(unit->GetUnitType());
+    Rectangle chip = {20.0f, midY - 17.0f, 34.0f, 34.0f};
+    const bool chipHot = CheckCollisionPointRec(mouse, chip);
+    HdBox(chip, chipHot ? HD_SEL : Color{0, 0, 0, 0}, chipHot ? HD_EDGE3 : HD_EDGE2);
+    ExtDrawIcon(identity.icon, chip.x + 17.0f, chip.y + 17.0f, 9.0f, HD_CYAN);
+    if (chipHot && press)
     {
         unit->SetIsInModuleView(false);
         unit->SetShowingStats(false);
     }
 
-    // ---- the unit's own cluster, right-aligned ----
+    const float titleX = chip.x + chip.width + 14.0f;
+    const char* title = identity.title;
+    DrawTextEx(headerFont, title, {titleX, midY - 18.0f}, 17.0f, 1.4f, HD_BRIGHT);
+    const bool on = unit->IsActive();
+    /* ONLINE, a dot, the day -- the dot drawn, since the UI fonts carry
+       ASCII only */
+    const char* state = on ? "ONLINE" : "OFFLINE";
+    const char* day = TextFormat("DAY %d", timeManager.GetCurrentDay());
+    const Color stCol = on ? HD_CYAN : EXT_ACCENT_RED;
+    DrawTextEx(bodyFont, state, {titleX, midY + 3.0f}, 12.0f, 1.6f, stCol);
+    const float sw0 = HdMeasure(bodyFont, state, 12.0f, 1.6f);
+    DrawCircleV({titleX + sw0 + 8.0f, midY + 10.0f}, 1.6f, stCol);
+    DrawTextEx(bodyFont, day, {titleX + sw0 + 16.0f, midY + 3.0f}, 12.0f, 1.6f, stCol);
+    const float subW = sw0 + 16.0f + HdMeasure(bodyFont, day, 12.0f, 1.6f);
+    float x = titleX + std::max(HdMeasure(headerFont, title, 17.0f, 1.4f), subW) + 24.0f;
+
+    // ---- the right-hand cluster, laid out from the right edge in ----
     const auto& modules = unit->GetModules();
     const int idx = unit->GetSelectedModuleIndex();
-    float rightX = bar.x + bar.width - 8.0f;
+    float right = screenWidth - 20.0f;
+
+    // the menu, as the unit bar always drew it
+    ExtDrawIcon(ExtIcon::HAMBURGER, right - 14.0f, midY, 8.0f, HD_TAB);
+    right -= 36.0f;
+
     if (idx >= 0 && idx < static_cast<int>(modules.size()))
     {
         const auto& mod = modules[idx];
         if (mod.isBuilt && mod.tier < 3)
         {
             const char* label = TextFormat("UPGRADE T%d", mod.tier + 1);
-            const float lw = MeasureTextEx(headerFont, label, ExtFS(10.0f), sp).x;
-            Rectangle btn = { rightX - lw - 20.0f, bar.y + 6.0f, lw + 20.0f, bar.height - 12.0f };
+            const float lw = HdMeasure(headerFont, label, 13.0f, 1.8f);
+            Rectangle btn = {right - lw - 30.0f, midY - 17.0f, lw + 30.0f, 34.0f};
             const bool can = unit->PublicCanUpgradeModule(idx);
             const bool hov = CheckCollisionPointRec(mouse, btn);
-            DrawRectangleRounded(btn, 0.3f, 4, can ? (hov ? Color{20, 56, 96, 255}
-                                                          : Color{14, 40, 70, 255})
-                                                   : Color{16, 22, 38, 255});
-            DrawRectangleRoundedLinesEx(btn, 0.3f, 4, 1.0f, can ? SC_ACCENT : Fade(SC_DIM, 0.6f));
-            SurveyChrome::LabelCentre(headerFont, label, btn.x + btn.width * 0.5f,
-                                      btn.y + btn.height * 0.5f - ExtFS(10.0f) * 0.5f,
-                                      ExtFS(10.0f), can ? WHITE : SC_DIM);
-            if (hov && can && IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) unit->UpgradeModuleTier(idx);
-            rightX = btn.x - 12.0f;
+            HdBox(btn, (hov && can) ? HD_SEL : Color{0, 0, 0, 0}, can ? HD_EDGE3 : HD_EDGE);
+            DrawTextEx(headerFont, label, {btn.x + 15.0f, midY - 7.5f}, 13.0f, 1.8f,
+                       can ? HD_SOFT : HD_OFF);
+            if (hov && can && press) unit->UpgradeModuleTier(idx);
+            right = btn.x - 12.0f;
         }
-        // tier pips, then the module's own state, so the bar answers "what am
-        // I looking at and how good is it" without a panel
-        DrawTierIndicator(rightX - 46.0f, bar.y + bar.height * 0.5f - 3.0f,
-                          mod.isBuilt ? mod.tier : -1);
-        rightX -= 58.0f;
-        const char* state = !mod.isBuilt ? "NOT BUILT" : (mod.isActive ? "ACTIVE" : "INACTIVE");
-        SurveyChrome::LabelRight(bodyFont, state, rightX,
-                                 bar.y + bar.height * 0.5f - ExtFS(9.0f) * 0.5f, ExtFS(9.0f),
-                                 !mod.isBuilt ? Fade(SC_DIM, 0.8f)
-                                              : (mod.isActive ? SC_GOOD : SC_WARN));
-        rightX -= MeasureTextEx(bodyFont, state, ExtFS(9.0f), sp).x + 16.0f;
     }
 
-    // ---- the tabs ----
-    const float tabsX = back.x + back.width + 8.0f;
-    const float tabsW = std::max(60.0f, rightX - tabsX);
-    const int count = std::max(1, static_cast<int>(modules.size()));
-    const float tabW = tabsW / count;
+    // the unit's energy: what is stored, and what this module draws
+    {
+        float draw = 0.0f;
+        if (idx >= 0 && idx < static_cast<int>(modules.size())) draw = modules[idx].energyRequired;
+        const float stored = unit->GetStoredResource(ResourceType::ENERGY);
+        const Color storedCol = stored < 100.0f ? EXT_ACCENT_RED
+                              : (stored < 300.0f ? EXT_ACCENT_GOLD : HD_BRIGHT);
+        const char* a = TextFormat("%.0f E", stored);
+        const float aw = HdMeasure(bodyFont, a, 13.0f, 1.0f);
+        char b[32];
+        snprintf(b, sizeof(b), "%.1f kW", draw);
+        const float bw = HdMeasure(bodyFont, b, 13.0f, 1.0f);
+        Rectangle box = {right - (aw + bw + 52.0f), midY - 17.0f, aw + bw + 52.0f, 34.0f};
+        HdBox(box, {0, 0, 0, 0}, HD_EDGE);
+        ExtDrawIcon(ExtIcon::BOLT, box.x + 15.0f, midY, 7.0f, HD_CYAN);
+        DrawTextEx(bodyFont, a, {box.x + 28.0f, midY - 7.0f}, 13.0f, 1.0f, storedCol);
+        DrawTextEx(bodyFont, b, {box.x + 38.0f + aw, midY - 7.0f}, 13.0f, 1.0f, HD_DIM);
+        right = box.x - 16.0f;
+    }
+
+    // the module's state and tier pips
+    if (idx >= 0 && idx < static_cast<int>(modules.size()))
+    {
+        const auto& mod = modules[idx];
+        DrawTierIndicator(right - 46.0f, midY - 3.0f, mod.isBuilt ? mod.tier : -1);
+        right -= 58.0f;
+        const char* state = !mod.isBuilt ? "NOT BUILT" : (mod.isActive ? "ACTIVE" : "INACTIVE");
+        const float sw = HdMeasure(bodyFont, state, 11.0f, 1.6f);
+        DrawTextEx(bodyFont, state, {right - sw, midY - 6.0f}, 11.0f, 1.6f,
+                   !mod.isBuilt ? HD_OFF : (mod.isActive ? SC_GOOD : SC_WARN));
+        right -= sw + 18.0f;
+    }
+
+    // ---- the module tabs, in what is left ----
+    const int count = static_cast<int>(modules.size());
+    const float tabSize = 12.0f, tabTrack = 1.5f;
+    float total = 0.0f;
+    for (int i = 0; i < count; i++)
+    {
+        std::string n = modules[i].name;
+        for (auto& ch : n) ch = static_cast<char>(toupper(ch));
+        total += HdMeasure(headerFont, n.c_str(), tabSize, tabTrack) + 24.0f + 5.0f;
+    }
+    // squeezed, never clipped: five names in a narrow window still fit
+    const float room = std::max(60.0f, right - x - 12.0f);
+    const float squeeze = total > room ? room / total : 1.0f;
     for (int i = 0; i < count; i++)
     {
         const auto& mod = modules[i];
-        Rectangle tab = { tabsX + i * tabW, bar.y + 4.0f, tabW - 4.0f, bar.height - 8.0f };
+        std::string n = mod.name;
+        for (auto& ch : n) ch = static_cast<char>(toupper(ch));
+        const float size = tabSize * squeeze;
+        const float tw = HdMeasure(headerFont, n.c_str(), size, tabTrack * squeeze);
+        Rectangle tab = {x, midY - 16.0f, tw + 24.0f * squeeze, 32.0f};
         const bool selected = unit->IsInModuleView() && idx == i;
         const bool hov = CheckCollisionPointRec(mouse, tab);
-        if (selected)
-        {
-            DrawRectangleRounded(tab, 0.3f, 4, SC_BOX_FILL);
-            DrawRectangleRoundedLinesEx(tab, 0.3f, 4, 1.5f, SC_ACCENT);
-        }
-        else if (hov)
-        {
-            DrawRectangleRounded(tab, 0.3f, 4, Fade(SC_BOX_FILL, 0.6f));
-        }
-        std::string name = mod.name;
-        for (auto& ch : name) ch = static_cast<char>(toupper(ch));
-        const Color col = !mod.isBuilt ? Fade(SC_DIM, 0.7f)
-                        : (selected ? SC_ACCENT : SC_LABEL);
-        // Measured, then trimmed: five module names in a bar this wide will
-        // not all fit at every font scale, and a clipped name is worse than
-        // a short one.
-        float size = ExtFS(10.0f);
-        while (size > 6.0f && MeasureTextEx(headerFont, name.c_str(), size, sp).x > tab.width - 10.0f)
-            size -= 0.5f;
-        SurveyChrome::LabelCentre(headerFont, name.c_str(), tab.x + tab.width * 0.5f,
-                                  tab.y + tab.height * 0.5f - size * 0.5f, size, col);
-        if (hov && IsMouseButtonPressed(MOUSE_BUTTON_LEFT) && !selected)
+        if (selected)      HdBox(tab, HD_SEL, HD_EDGE3);
+        else if (hov)      HdBox(tab, Fade(HD_SEL, 0.6f), Color{0, 0, 0, 0});
+        const Color col = !mod.isBuilt ? HD_OFF : (selected ? HD_BRIGHT : HD_TAB);
+        DrawTextEx(headerFont, n.c_str(), {tab.x + 12.0f * squeeze, midY - size * 0.5f - 1.0f},
+                   size, tabTrack * squeeze, col);
+        if (hov && press && !selected)
         {
             unit->SetSelectedModuleIndex(i);
             unit->SetIsInModuleView(true);
         }
+        x += tab.width + 5.0f * squeeze;
     }
+
+    // the way out of the unit view, where there is room for it
+    const char* hint = "Press S for Sect View";
+    const float hw = HdMeasure(bodyFont, hint, 11.0f, 1.0f);
+    if (x + 24.0f + hw < right)
+        DrawTextEx(bodyFont, hint, {right - hw, midY - 6.0f}, 11.0f, 1.0f, Fade(HD_DIM, 0.7f));
 }
 
 static void ProsDrawResourceStatement(Unit* unit, ProspectingSystem* ps, ProspectingGrid& grid,
@@ -6456,7 +6518,9 @@ void RenderManager::DrawProspectingPanel(Unit* unit, int x, int y, int w, int h)
     const SurveyLayout LO = ComputeSurveyLayout({static_cast<float>(x), static_cast<float>(y),
                                                  static_cast<float>(w), static_cast<float>(h)});
     DrawRectangle(x, y, w, h, SC_BG);
-    DrawSurveyModuleBar(unit, LO.bar);
+    /* LO.bar is left empty: the module bar became the console's header
+       (DrawSurveyHeader), and this panel is only reached by a prospecting
+       module without a ProspectingSystem, which returns above. */
 
     SurveyChrome::Panel(LO.survey);
     SurveyChrome::Connector(LO.leftBranchX, LO.survey.y + LO.survey.height, LO.stats.y);

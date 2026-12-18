@@ -2202,6 +2202,56 @@ panels behind it. §9.4944's rule — *a tool is one object in every state it ha
 If the rig ever reads badly against navy, the fix is the ground behind it,
 never the rig.
 
+### 10c. Block first — the A3 console layout
+
+The console is a **stage with furniture**, not a row of panels. The block is
+what every decision acts on, so it gets the middle of the screen at the
+largest size the stage allows (`DASH_BLOCK_ZOOM` 0.49). Everything else is
+furniture pushed to the edges, and each piece does one job. The three-pane
+layout this replaced is in
+[`../graveyard/console-three-panes.md`](../graveyard/console-three-panes.md).
+
+Design space is 1536 x 796, which fits the 1280 x 664 region under the 56 px
+header (`DrawSurveyHeader`) at 0.833. Geometry is in
+`src/ui/survey_dash_internal.h`:
+
+```
+| dock 92 | stage 1120                                 | column 324      |
+|  bays   | [DELINEATION]                   (phase pill)| DRILL | MAP     |
+|         |               block + ruler                 | status · ctrl   |
+|         |                                             | well / map      |
+|         | [time  latest message       N CORES  LOG ▾] | [pinned button] |
+```
+
+| Part | Job | Reference |
+|------|-----|-----------|
+| **Dock** | Picks the tool. Built bays use the rack's icons at 0.42. Unbuilt bays are dashed slots with a lock. The active bay's name sits under it, squeezed to fit. | `DashDock_Draw`, `dash_stage.c` |
+| **Delineation button** | Shows how well the block is known: the number, the tier word, a bar with a tick at the 95% gate, and a map glyph. A tap opens the MAP tab; it draws pressed while MAP is open. | `Dash_DelinButton`, `DashDelin_Draw` |
+| **Phase pill** | Says what the console is waiting for. Cyan for AIM and DRILLING, amber for PLANNED, orange for ABORTED. | `Dash_Pill`, `DashPill_Draw` |
+| **Ticker** | Shows the latest log line. The whole strip, not only LOG · N, opens the full log over the stage. | `DashTicker_Draw` |
+| **Column tabs** | DRILL and MAP. They follow the phase on a phase *change* only (`DashColumn_Follow`), so a tab picked by hand stays put. | `Dash_Tabs`, `dash_column.c` |
+| **Pinned button** | The next act, always in the same place. **WAIT**: dashed, disabled, names what is missing. **GO**: amber fill. **DRIVE**: cyan outline that kicks on each tap. | `Dash_Button`, `DashBtnLook` |
+| **Hole tag** | A plate anchored to the hole, not the pointer. Amber at the planned foot, cyan at the bit. | `DashDrawHoleTag`, `dash_overlay.c` |
+
+Three rules learned building it:
+
+- **An instruction is a control, never a label.** START DIGGING used to ride
+  on the pointer as an amber tag. Now it is the pinned button. See
+  [`../graveyard/start-digging-pointer-tag.md`](../graveyard/start-digging-pointer-tag.md).
+- **Give the widest tier its own ramp.** The knowledge map's colours step
+  through the tiers: unknown `#0a1c27`, inferred `#145266`, indicated
+  `#1f8aa3`, measured `#35d8ee`. *Indicated* covers 0.40 to the gate, and
+  most of a worked block sits in it. With a flat inferred → indicated lerp,
+  three holes painted the whole map one teal sheet, values 0.37–0.94 in
+  colours you could not tell apart. The band now climbs twice, inferred →
+  indicated → `#27a8c2`, short of the accent, so *measured* stays distinct.
+  Dump the cell values before tuning: the far term lifts every cell to about
+  0.16 after one hole.
+- **A line between a chip and a button is squeezed, never overrun.** The
+  status row's text gets the room left after the chip and the control, and a
+  horizontal scale if it needs one. "10/13 · pick a depth" ran under CANCEL
+  before this.
+
 ---
 
 ## 11. Extending This Document

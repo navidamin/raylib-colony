@@ -28,17 +28,19 @@
 extern "C" {
 #endif
 
-/* 1536x768, not the reference's 1536x1024.
+/* 1536x796, not the reference's 1536x1024.
  *
- * The MODULES keep their own design units -- ToolRack and Holo3D are placed
- * and scaled exactly as dashboard.html places them, which is what the spec
- * fixes. What changed is the console's canvas, because this console is three
- * panes wide rather than the reference's four stacked blocks, and because the
- * game gives it a wide, short region. At 1536x1024 the fit-contain left it
- * 750px wide inside a 1280px region and everything was half-legible; 2:1
- * fills it. */
+ * The MODULES keep their own design units -- Holo3D is placed and scaled as
+ * dashboard.html places it, which is what the spec fixes. What changed is the
+ * console's canvas, because the game gives it a wide, short region. At
+ * 1536x1024 the fit-contain left it 750px wide inside a 1280px region and
+ * everything was half-legible.
+ *
+ * 796 because the console now has the whole window under one 56-unit header
+ * (A3 dropped the module bar and the status strip under it): 1280 x 664,
+ * which 1536 wide fits at 0.833 with nothing to spare. */
 #define SURVEY_DASH_DESIGN_W 1536
-#define SURVEY_DASH_DESIGN_H 768
+#define SURVEY_DASH_DESIGN_H 796
 
 /* The log keeps this many entries, newest first. Six was the reference's
    painted list. Now that the log scrolls it keeps a working session's worth. */
@@ -75,11 +77,6 @@ typedef struct SurveyDashTool {
     TRIcon      icon;    /* chosen at the boundary, where tool identity is */
     bool        built;   /* does the game actually RUN this one yet       */
     bool        isDrill; /* the one tool that sites a hole               */
-    /* What TOOL STATS reports, 0..8 segments each. The game has no
-     * per-tool cost model yet -- SurveyToolInfo carries a name, a blurb, a
-     * mark and `built` -- so these arrive as placeholders from the boundary
-     * and become real the day something defines them. */
-    int         power, time, crew;
 } SurveyDashTool;
 
 typedef struct SurveyDashFeed {
@@ -102,6 +99,12 @@ typedef struct SurveyDashFeed {
      * the ground is regenerated from it, so the block and the drill cannot be
      * looking at different holes. NULL keeps the console's own. */
     DashKnowledge *knowledge;
+
+    /* THE UNIT'S OWN LATEST MESSAGE -- an upgrade, a refusal. Under the
+     * console there is no message bar any more, so a message the console has
+     * not seen yet goes into its log, and the ticker shows it. NULL or "" is
+     * none. */
+    const char    *unitMessage;
 } SurveyDashFeed;
 
 typedef struct SurveyDashState {
@@ -118,6 +121,9 @@ typedef struct SurveyDashState {
     DashKnowledge *know;
     H3DState      block;
     H3DView       view;
+    /* The tools, slot by slot, as the dock draws them. The rack's own data
+     * shape, kept because it already says everything a bay needs -- present
+     * or empty, name, icon, selected -- and the dock reuses its icons. */
     ToolRackData  rack;
 
     /* The drill site, in lattice coordinates across the block. Tapping the
@@ -134,7 +140,8 @@ typedef struct SurveyDashState {
     float         logDragY0, logScroll0;
 
     /* Drag state. `moved` distinguishes a rotate from a tap, the same way the
-     * JS controller does -- without it one drag suppresses the next tap. */
+     * JS controller does -- without it one drag suppresses the next tap.
+     * `onBlock` is a press that landed in the block's room on the stage. */
     bool          down, moved, onBlock;
     Vector2       downPt;
 
@@ -186,10 +193,20 @@ typedef struct SurveyDashState {
     Vector2       pointer;       /* design space, last known            */
     bool          pointerIn;     /* inside the console at all           */
 
-    /* mirrored from the feed, in rack slot order, for TOOL STATS */
-    int           toolPower[SURVEY_DASH_TOOLS_MAX];
-    int           toolTime [SURVEY_DASH_TOOLS_MAX];
-    int           toolCrew [SURVEY_DASH_TOOLS_MAX];
+    /* THE COLUMN: which tab shows, and the phase it last followed (-1 before
+     * the first frame) -- it switches on a change of phase, never under a
+     * tab the player picked */
+    int           colTab;
+    int           colPhase;
+
+    /* the ticker's log, opened over the foot of the stage */
+    bool          logOpen;
+
+    /* the unit message last copied into the log */
+    char          noted[96];
+
+    /* the phase button's kick, 1 on a press and fading -- a tap you can see */
+    float         btnKick;
 } SurveyDashState;
 
 /* Process-wide GPU resources. Idempotent; safe to call every frame. Returns

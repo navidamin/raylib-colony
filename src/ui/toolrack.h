@@ -77,6 +77,13 @@ void ToolRack_DrawB(const ToolRackData *rack, float x, float y,
 void ToolRack_DrawDrillCursor(float tipX, float tipY, float scale, bool on);
 #define TR_DRILL_TIP_DY 34.0f
 
+/* A TOOL'S ICON, on its own: the same drawing the rack puts in a bay,
+ * centred on (cx, cy) at `scale`, lit as a selected bay when `on`. The
+ * console's dock uses it, so the tool in the dock and the tool in the rack
+ * are one object (dark-plating.md section 4.4). The icons span about 90 units
+ * at scale 1. */
+void ToolRack_DrawIcon(TRIcon icon, float cx, float cy, float scale, bool on);
+
 /* (x, y) in rack-local units -> slot index, or -1. */
 int  ToolRack_HitTestB(float x, float y, int slots);
 

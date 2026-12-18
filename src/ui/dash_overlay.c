@@ -81,9 +81,9 @@ void DashDrawHeightLog(void)
 
     /* clear of the edge, and never past the pane's own margin */
     float x = top.x + 22.0f;
-    if (x > MID_X + MID_W - 96.0f) x = MID_X + MID_W - 96.0f;
+    if (x > STAGE_X + STAGE_W - 96.0f) x = STAGE_X + STAGE_W - 96.0f;
     /* Depths only. SURFACE and TARGET are the HOLE's landmarks and belong on
-     * the drill bar; on the block the cap is plainly the surface, and at this
+     * the drill well; on the block the cap is plainly the surface, and at this
      * scale SURFACE lands on the 12 m label. */
     DashDepth plain[DASH_RULER_TICKS];
     const DashDepth *src = DashRuler();
@@ -228,9 +228,8 @@ void DashDrawCoreCard(const SurveyDashState *s, int i)
     const DrillCoreLog *l = &s->cores[i];
     const DashBarrel b = DashBarrelOf(l);
 
-    /* beside the barrel, inside the block's pane and above the bar under it */
-    const Rectangle pane = {MID_X + 12.0f, PANE_TOP + 8.0f, MID_W - 24.0f,
-                            (CONF_Y - 6.0f) - (PANE_TOP + 8.0f)};
+    /* beside the barrel, on the stage and clear of the ticker under it */
+    const Rectangle pane = DashStageRect();
     const Vector2 at = DashPlace((Vector2){b.cx, b.top}, b.top - 30.0f,
                                  DASH_CARD_W, DASH_CARD_H, 16.0f, pane, DASH_PLACE_SIDE);
     const float x = at.x, y = at.y;
@@ -391,43 +390,104 @@ static void DashDrawHand(Vector2 p, bool closed)
 #define DASH_TAG_CAP_FS  13.0f
 #define DASH_TAG_MAIN_FS 21.0f
 
-static void DashDrawTag(Vector2 at, const char *caption, const char *main, Color mainCol)
+/* What a floating thing may cover: the stage, less its edges and the ticker.
+ * The dock and the column are instruments, not ground. */
+Rectangle DashStageRect(void)
 {
-    const float cw = c2d_measure(C2D_W500, DASH_TAG_CAP_FS, caption);
-    const float mw = c2d_measure(C2D_W700, DASH_TAG_MAIN_FS, main);
-    const float pw = fmaxf(cw, mw) + 24.0f, ph = 54.0f;
+    return (Rectangle){STAGE_X + 8.0f, 8.0f, STAGE_W - 16.0f, (TICK_Y - 6.0f) - 8.0f};
+}
 
-    /* up from the tip, kept inside the surface at the top */
-    float py = at.y - ph - 10.0f;
-    if (py < 8.0f) py = at.y + 24.0f;
-    Vector2 p;
-    /* Over the drill bar it is centred above the pointer and held inside the
-       well: flipped left it straddled the panel's frame. Elsewhere, beside
-       the tip, off the rulers. */
-    float fx, fy, fw, fh, brx;
-    Dash_DrillBarFace(RIGHT_X, PANE_TOP, RIGHT_W, MAIN_H, &fx, &fy, &fw, &fh);
-    Dash_DrillBarSpan(RIGHT_X, PANE_TOP, RIGHT_W, MAIN_H, &brx, NULL, NULL);
-    if (at.x >= fx && at.x <= fx + fw && at.y >= fy && at.y <= fy + fh)
-        p = DashPlace(at, py, pw, ph, 0.0f,
-                      (Rectangle){fx + 6.0f, 0.0f, (brx - 16.0f) - (fx + 6.0f), (float)SURVEY_DASH_DESIGN_H},
-                      DASH_PLACE_CENTRED);
-    else
-        p = DashPlace(at, py, pw, ph, 20.0f,
-                      (Rectangle){8.0f, 0.0f, (float)SURVEY_DASH_DESIGN_W - 16.0f, (float)SURVEY_DASH_DESIGN_H},
-                      DASH_PLACE_SIDE);
-    const float px = p.x;
+typedef struct DashTagLook {
+    Color cap, main, suffix, edge, fill;
+} DashTagLook;
 
+/* A caption over a value, on a plate, at (x, y). `suffix` follows the value
+ * smaller: "31 m" then " of 46". Returns nothing; the caller placed it. */
+static void DashTagPlate(float px, float py, float pw, float ph, const char *caption,
+                         const char *main, const char *suffix, const DashTagLook *k)
+{
     const C2DCorner cr[4] = {{px, py, 6.0f}, {px + pw, py, 6.0f},
                              {px + pw, py + ph, 6.0f}, {px, py + ph, 6.0f}};
     Vector2 plate[64];
     const int pn = c2d_rpoly_pts(cr, 4, 0.0f, 0.0f, plate, 63);
-    c2d_fill_poly(plate, pn, RGBA8(0x03, 0x14, 0x20, 0.94f));
+    c2d_fill_poly(plate, pn, k->fill);
     plate[pn] = plate[0];
-    c2d_polyline(plate, pn + 1, RGBA8(mainCol.r, mainCol.g, mainCol.b, 0.75f), 1.4f);
-    c2d_text(C2D_W500, DASH_TAG_CAP_FS, caption, px + 12.0f, py + 19.0f,
-             RGBA8(0x8f, 0xbf, 0xe6, 0.95f), C2D_ALIGN_LEFT, C2D_BASELINE_ALPHABETIC);
-    c2d_text(C2D_W700, DASH_TAG_MAIN_FS, main, px + 12.0f, py + 44.0f,
-             mainCol, C2D_ALIGN_LEFT, C2D_BASELINE_ALPHABETIC);
+    c2d_polyline(plate, pn + 1, k->edge, 1.4f);
+    c2d_text(C2D_W500, DASH_TAG_CAP_FS, caption, px + 12.0f, py + 19.0f, k->cap,
+             C2D_ALIGN_LEFT, C2D_BASELINE_ALPHABETIC);
+    c2d_text(C2D_W700, DASH_TAG_MAIN_FS, main, px + 12.0f, py + 44.0f, k->main,
+             C2D_ALIGN_LEFT, C2D_BASELINE_ALPHABETIC);
+    if (suffix && suffix[0])
+        c2d_text(C2D_W500, 15.0f, suffix, px + 12.0f + c2d_measure(C2D_W700, DASH_TAG_MAIN_FS, main),
+                 py + 44.0f, k->suffix, C2D_ALIGN_LEFT, C2D_BASELINE_ALPHABETIC);
+}
+
+static float DashTagW(const char *caption, const char *main, const char *suffix)
+{
+    const float cw = c2d_measure(C2D_W500, DASH_TAG_CAP_FS, caption);
+    float mw = c2d_measure(C2D_W700, DASH_TAG_MAIN_FS, main);
+    if (suffix && suffix[0]) mw += c2d_measure(C2D_W500, 15.0f, suffix);
+    return fmaxf(cw, mw) + 24.0f;
+}
+
+/* hung off the pointer: up from the tip, beside it, off the rulers */
+static void DashDrawTag(Vector2 at, const char *caption, const char *main, Color mainCol)
+{
+    const float pw = DashTagW(caption, main, NULL), ph = 54.0f;
+    float py = at.y - ph - 10.0f;
+    if (py < 8.0f) py = at.y + 24.0f;
+    const Vector2 p = DashPlace(at, py, pw, ph, 20.0f, DashStageRect(), DASH_PLACE_SIDE);
+    const DashTagLook k = {RGBA8(0x8f, 0xbf, 0xe6, 0.95f), mainCol, mainCol,
+                           RGBA8(mainCol.r, mainCol.g, mainCol.b, 0.75f),
+                           RGBA8(0x03, 0x14, 0x20, 0.94f)};
+    DashTagPlate(p.x, p.y, pw, ph, caption, main, NULL, &k);
+}
+
+/* ---- THE HOLE'S TAG -----------------------------------------------------
+ *
+ * Once a hole is planned it is labelled where it is: beside the end of the
+ * borehole on the block, what rock it will end in and how deep -- then, while
+ * the bit turns, what rock the bit is in and how far it has got. It used to
+ * hang off the pointer as START DIGGING; the button in the column says that
+ * now, and the block says what the hole IS. */
+void DashDrawHoleTag(const SurveyDashState *s)
+{
+    if (!g_dashModel || !s->sited || !DashCutActive(s) || DashClosing(s)) return;
+    const SurveyDashPhase ph = SurveyDash_Phase(s);
+    if (ph != SDP_PLANNED && ph != SDP_DRILLING) return;
+    const float plan = s->drill.targetM >= 0.0f ? s->drill.targetM : DRILL_TARGET_M;
+    const bool drilling = ph == SDP_DRILLING;
+    const float atM = drilling ? s->drill.depthM : plan;
+
+    const Vector2 top = Holo3D_CapPoint(g_dashModel, s->siteU, s->siteV);
+    const Vector2 bot = Holo3D_ColumnPoint(g_dashModel, s->siteU, s->siteV, 1.0f);
+    const float f = Clampf01v(atM / DRILL_TARGET_M);
+    const Vector2 at = {top.x + (bot.x - top.x) * f, top.y + (bot.y - top.y) * f};
+    const char *bed = DashBedAt(s, at.y);
+
+    char cap[48], main[24], suffix[24] = "";
+    if (drilling)
+    {
+        snprintf(cap, sizeof(cap), "IN %s", bed ? bed : "THE GROUND");
+        snprintf(main, sizeof(main), "%d m", (int)(s->drill.depthM + 0.5f));
+        snprintf(suffix, sizeof(suffix), " of %d", (int)(plan + 0.5f));
+    }
+    else
+    {
+        snprintf(cap, sizeof(cap), "ENDS IN %s", bed ? bed : "THE GROUND");
+        snprintf(main, sizeof(main), "%d m", (int)(plan + 0.5f));
+    }
+    const float pw = DashTagW(cap, main, suffix), phh = 54.0f;
+    const Vector2 p = DashPlace(at, at.y - phh * 0.5f, pw, phh, 22.0f, DashStageRect(),
+                                DASH_PLACE_SIDE);
+    const DashTagLook k = drilling
+        ? (DashTagLook){RGBA8(0x8f, 0xd6, 0xff, 1.0f), RGBA8(0xe6, 0xf7, 0xff, 1.0f),
+                        RGBA8(0xd9, 0xc0, 0x8a, 1.0f), RGBA8(0x35, 0xd8, 0xee, 0.8f),
+                        RGBA8(0x03, 0x14, 0x1f, 0.96f)}
+        : (DashTagLook){RGBA8(0xd9, 0xc0, 0x8a, 1.0f), RGBA8(0xff, 0xc8, 0x4d, 1.0f),
+                        RGBA8(0xff, 0xc8, 0x4d, 1.0f), RGBA8(0xff, 0xc8, 0x4d, 0.8f),
+                        RGBA8(0x12, 0x0d, 0x03, 0.96f)};
+    DashTagPlate(p.x, p.y, pw, phh, cap, main, suffix, &k);
 }
 
 /* ---- THE CURSOR --------------------------------------------------------
@@ -437,22 +497,22 @@ static void DashDrawTag(Vector2 at, const char *caption, const char *main, Color
  * tool in it.
  *
  * Once a site is taken the console gives the pointer back and hangs the next
- * act off it instead: the depth while one is being chosen, then START
- * DIGGING until the drill bar is started. */
+ * act off it instead: the depth while one is being chosen. A planned hole is
+ * labelled on the block, not on the pointer. */
 void DashDrawCursor(const SurveyDashState *s)
 {
     if (!s->pointerIn) return;
     const bool grab = DashWantsGrab(s);
     const Color cyan  = RGBA8(0x35, 0xd8, 0xee, 1.0f);
-    const Color amber = RGBA8(0xff, 0xc8, 0x4d, 1.0f);
 
     switch (SurveyDash_Phase(s))
     {
         case SDP_STRETCH:
         {
-            /* only where a tap would take the depth: the middle pane. Over
-               CANCEL or the rack the tag would promise what a tap won't do. */
-            if (!DashInMid(s->pointer)) return;
+            /* only where a tap would take the depth: the stage, off its
+               buttons. Over CANCEL or the dock the tag would promise what a
+               tap won't do. */
+            if (!DashInStage(s->pointer)) return;
             char m[24], cap[48];
             const float metres = DashStretchMetres(s, s->pointer);
             snprintf(m, sizeof(m), "%d m", (int)metres);
@@ -465,24 +525,15 @@ void DashDrawCursor(const SurveyDashState *s)
             DashDrawTag(s->pointer, cap, m, cyan);
             return;
         }
+        /* the hole is labelled on the block (DashDrawHoleTag); the pointer is
+           free */
         case SDP_PLANNED:
-        {
-            if (DashOverCtrl(s, s->pointer)) return;    /* CANCEL speaks for itself */
-            char cap[32];
-            if (DashOverFace(s->pointer))
-                snprintf(cap, sizeof(cap), "%d m HOLE", (int)(s->drill.targetM + 0.5f));
-            else
-                snprintf(cap, sizeof(cap), "TAP THE DRILL BAR");
-            DashDrawTag(s->pointer, cap, "START DIGGING", amber);
-            return;
-        }
         case SDP_DRILLING:
             return;
         case SDP_AIM:
         case SDP_COMPLETE:
             break;
     }
-
     if (grab)
     {
         DashDrawHand(s->pointer, DashDragging(s));
@@ -494,6 +545,21 @@ void DashDrawCursor(const SurveyDashState *s)
         if (s->aimOn && g_dashModel) tip = Holo3D_CapPoint(g_dashModel, s->aimU, s->aimV);
         /* the reticle under the tip is drawn with the block, on the ground */
         ToolRack_DrawDrillCursor(tip.x, tip.y, 0.85f, s->aimOn);
+        /* WHAT IS UNDER THE BIT: the site a tap would take, and how well the
+           model knows the ground there -- the same cell the map crosses */
+        if (s->aimOn)
+        {
+            const float i = s->aimU * (float)DK_LATTICE, j = s->aimV * (float)DK_LATTICE;
+            char cap[32], word[32];
+            snprintf(cap, sizeof(cap), "SITE %d/%d", (int)i, (int)j);
+            const char *w = DashCellWord(DashColumn_KnownAt(s, i, j));
+            /* the tier, said as a fact about the ground */
+            snprintf(word, sizeof(word), "%c%s ground", w[0] + ('a' - 'A'), w + 1);
+            for (char *c = word; *c && *c != ' '; c++)
+                if (*c >= 'A' && *c <= 'Z') *c = (char)(*c + ('a' - 'A'));
+            DashDrawTag((Vector2){tip.x + 26.0f, tip.y - 40.0f}, cap, word,
+                        RGBA8(0xe6, 0xf7, 0xff, 1.0f));
+        }
     }
 }
 

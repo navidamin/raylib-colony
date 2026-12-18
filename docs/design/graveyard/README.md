@@ -61,6 +61,10 @@ Newest first. Empty until the first burial.
 
 | Part | Removed in | Replaced by |
 |------|-----------|-------------|
+| [The console's three panes](console-three-panes.md) — tool rack, block and drill bar side by side, bracketed, letterboxed | A3 console layout | the dock, the stage and the DRILL \| MAP column (`dash_stage.c`, `dash_column.c`) |
+| [TOOL STATS](console-tool-stats.md) — power, time and crew per survey tool, from a placeholder table | A3 console layout | nothing — no tool has real costs yet |
+| [The unit window's bands around the console](console-window-chrome.md) — top bar, module bar, status strip, message bar | A3 console layout | `DrawSurveyHeader`, one bar; unit messages into the console's log |
+| [START DIGGING as a pointer tag](start-digging-pointer-tag.md) — an amber instruction that followed the pointer | A3 console layout | the pinned START DIGGING button and the hole tag |
 | [Deepening a finished hole](deepen-finished-hole.md) — the drill bar's ruler re-planning a landed hole deeper | Console reset after a hole | `DashEndHole`: the bar goes back to dimmed and empty |
 | [The console block's smooth blue cap](console-blue-cap.md) — a slope-shaded blue sheet with a grid, on a 16 x 13 grid over three tiny craters | Regolith cap | `h3d_paint_regolith_cap`, 32 x 32, eight craters and rolls |
 | [The drill bar's earth tones](drill-bar-earth-tones.md) — the strata's own body, edge and grain colours in `DrillStratum` | One bed palette | `src/ui/bed_palette.h`, shared with the block |

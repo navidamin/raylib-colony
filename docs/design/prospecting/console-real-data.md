@@ -121,6 +121,18 @@ in `survey_sprites.cpp`; nothing in the game ties a tool to a module tier or an
 (#10). Inventing a progression rule here would be designing, not integrating.
 Recorded as a gap.
 
+**Since A3** the rack is the dock down the console's left edge, and two more
+things changed in the feed:
+
+- **TOOL STATS** are gone. They were the last placeholder: power, time and
+  crew per tool came from the reference's own table, because nothing in the
+  game costs a survey tool any of the three. Nothing replaces them; see
+  [`../graveyard/console-tool-stats.md`](../graveyard/console-tool-stats.md).
+- **The unit's message** reaches the console (`SurveyDashFeed::unitMessage`)
+  and is pushed into its log once, so it shows on the ticker. The message bar
+  that used to carry it under the console is gone with the status strip; see
+  [`../graveyard/console-window-chrome.md`](../graveyard/console-window-chrome.md).
+
 ### P5c — the block is a picture of the real ground
 
 The largest step, and the one with the payoff: **holes visibly re-fit the
@@ -206,27 +218,33 @@ first frame and the bar answered at any time. They are now five phases,
 **derived** from the state (`SurveyDash_Phase`) rather than stored beside it,
 so the phase cannot disagree with the drill.
 
-| Phase | Entered by | Pointer | Tag on the pointer | Drill bar |
-|-------|-----------|---------|--------------------|-----------|
-| AIM | the DRILL picked in the rack | the drill, tip on the cap | — | dimmed, inert |
-| STRETCH | a tap on the cap | arrow | SELECT DEPTH / *n* m | dimmed, inert |
-| PLANNED | a tap in the middle pane | arrow; **hand** over the bar | TAP THE DRILL BAR / START DIGGING | lit, face pulses amber |
-| DRILLING | a tap on the bar's face (`DrillSim_Start`) | arrow; hand over the bar | — | live — taps drive the bit |
-| COMPLETE | the bit reaching the target | the drill again, to site the next hole | — | lit, but takes no taps; once the cavity has closed the console resets to AIM (`DashEndHole`) and the bar is dimmed and empty |
+| Phase | Entered by | Pointer | Tag on the block | Column (A3) | Pinned button |
+|-------|-----------|---------|------------------|-------------|---------------|
+| AIM | the DRILL picked in the dock | the drill, tip on the cap | SITE *i/j* / *tier* ground, at the pointer; the MAP crosses the same cell | **MAP** tab | SITE A HOLE FIRST, dashed |
+| STRETCH | a tap on the cap | arrow | SELECT DEPTH · *bed* / *n* m | **DRILL** tab; the stretch depth marked on the well's ruler | PICK A DEPTH FIRST, dashed |
+| PLANNED | a tap on the stage | arrow | ENDS IN *bed* / *n* m, amber, at the planned foot | DRILL: READY chip, CANCEL | **START DIGGING**, amber |
+| DRILLING | START DIGGING (`DrillSim_Start`) | arrow | IN *bed* / *d* m of *n*, at the bit | DRILL: DRILLING chip, red ABORT, live TELEMETRY | **TAP TO DRIVE THE BIT**, cyan outline; every tap drives |
+| COMPLETE | the bit reaching the target, or ABORT | the drill again, to site the next hole | — | stays where it was; LOGGED or ABORTED | LOGGING THE HOLE, dashed; once the cavity has closed the console resets to AIM (`DashEndHole`) |
+
+The column follows the phase (`DashColumn_Follow`) only when the phase
+*changes*, so a tab the player picks by hand -- or opens from the delineation
+button -- holds until the hole moves on. The well itself still takes taps
+while live: a tap on its ruler re-plans the depth in PLANNED, anywhere else
+drives the bit, as the pinned button does.
 
 **Undo and abort.** Right-click undoes the last choice: in PLANNED it takes
 back the depth (back to STRETCH at the same site; for a deeper re-plan of a
 hole already drilled it restores the hole's depth and keeps its readings),
 in STRETCH it takes back the site (back to AIM). While DRILLING right-click
-only points at ABORT, a red control in the drill bar's title row that exists
-only while the string runs: `DrillSim_Abort` stops the string where it is,
-makes that depth the target (so the phase reads COMPLETE and DRILL STATS
-says ABORTED), `DrillProfile_Abort` closes the profile short and marks it,
+only points at ABORT, a red control in the DRILL column's status row that
+exists only while the string runs: `DrillSim_Abort` stops the string where it is,
+makes that depth the target (so the phase reads COMPLETE and the status
+chip says ABORTED), `DrillProfile_Abort` closes the profile short and marks it,
 and a hole of at least 2 m is logged into the knowledge model at the depth
 reached -- the hole is real. On touch screens, which have no right-click,
 the same slot holds CANCEL in STRETCH and PLANNED. It calls
 `SurveyDash_Cancel`, exactly as right-click does, and answers even while the
-bar is dimmed. The log's hints say "CANCEL undoes".
+well is dimmed. The log's hints say "CANCEL undoes".
 
 **The cutaway.** Once a site exists, the quarter of the block between it and
 the corner nearest the viewer is cut out, full depth

@@ -812,6 +812,16 @@ void ToolRack_DrawDrillCursor(float tipX, float tipY, float scale, bool on)
     c2d_restore();
 }
 
+void ToolRack_DrawIcon(TRIcon icon, float cx, float cy, float scale, bool on)
+{
+    if (scale <= 0.0f) scale = 1.0f;
+    c2d_save();
+    c2d_translate(cx, cy);
+    c2d_scale(scale, scale);
+    TrIcon(icon, 0.0f, 0.0f, on, on);
+    c2d_restore();
+}
+
 ToolRackData ToolRack_Demo(void)
 {
     ToolRackData d;

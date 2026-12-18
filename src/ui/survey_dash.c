@@ -185,9 +185,6 @@ void SurveyDash_Feed(SurveyDashState *s, const SurveyDashFeed *feed)
         t->active   = (i == feed->selectedTool);
         t->selected = t->active;
         if (t->active) s->aimArmed = g->isDrill;
-        s->toolPower[i] = g->power;
-        s->toolTime[i]  = g->time;
-        s->toolCrew[i]  = g->crew;
     }
 
     /* nothing selected is not armed */
@@ -200,6 +197,19 @@ void SurveyDash_Feed(SurveyDashState *s, const SurveyDashFeed *feed)
     /* One model for the block and the drill. Repointed every frame, so a
      * copied state stops pointing into the state it was copied from. */
     s->know = feed->knowledge ? feed->knowledge : &s->own;
+
+    /* The unit's own message, once: into the log, so the ticker says it.
+     * Cleared when the unit's message has gone, so the same words said again
+     * later are logged again. */
+    if (feed->unitMessage && feed->unitMessage[0])
+    {
+        if (strncmp(feed->unitMessage, s->noted, sizeof(s->noted) - 1) != 0)
+        {
+            snprintf(s->noted, sizeof(s->noted), "%s", feed->unitMessage);
+            DashLog_Push(s, s->drill.t, s->noted, NULL);
+        }
+    }
+    else s->noted[0] = '\0';
 
     /* The ground, only when it has actually moved. Holo3D holds one point
      * grid for the process, so the check is against what the MODEL carries,
@@ -296,8 +306,10 @@ void SurveyDash_Reset(SurveyDashState *s)
     s->know = &s->own;
     s->coreOpen = s->coreHover = s->corePinned = -1;
     s->revealT = -1.0f;
+    s->colTab = DASH_TAB_MAP;
+    s->colPhase = -1;
 
-    DashLog_Push(s, 0.0f, "Console online. Select the DRILL, then tap the block to site a hole.", NULL);
+    DashLog_Push(s, 0.0f, "Console online. Pick the DRILL, then tap the block to site a hole.", NULL);
     s->started = true;
 }
 
@@ -450,25 +462,31 @@ static void DashDrawBorehole(const SurveyDashState *s)
         return;
     }
 
-    /* Planned. It was drawn at 0.55 alpha and 1.4 wide, which the letterbox
-     * shrinks to two-thirds of a pixel: it existed and could not be seen. The
-     * plan is what the player is about to spend a drill run on, so it gets
-     * the stretch's own weight, and its bottom keeps the mark the stretch
-     * ended on. */
+    /* Planned: AMBER, the colour of a plan all through the console -- the
+     * pill, the READY chip, START DIGGING. It was drawn at 0.55 alpha and 1.4
+     * wide once, which the letterbox shrinks to two-thirds of a pixel: it
+     * existed and could not be seen. The plan is what the player is about to
+     * spend a drill run on, so it gets the stretch's own weight. */
     const float plan = (s->drill.targetM >= 0.0f ? s->drill.targetM : DRILL_TARGET_M) / DRILL_TARGET_M;
     const Vector2 end = DashLerp(top, bot, plan);
     const Vector2 line[2] = {top, end};
-    const Color planCol = RGBA8(0x35, 0xd8, 0xee, 0.85f);
-    c2d_dashed_polyline(line, 2, 5.0f, 4.0f, planCol, 1.8f);
-    DashTargetMark(end, 4.5f, 0.0f, planCol, 1.3f);
+    const Color planCol = RGBA8(0xff, 0xc8, 0x4d, 0.95f);
+    c2d_dashed_polyline(line, 2, 6.0f, 4.0f, planCol, 2.2f);
+    const Vector2 foot[2] = {{end.x - 7.0f, end.y}, {end.x + 7.0f, end.y}};
+    c2d_polyline(foot, 2, planCol, 2.2f);
 
     /* drilled -- the string's real depth, out of the same simulation that
-       turns the auger in the drill bar */
+       turns the auger in the well: solid CYAN over the plan, to the bit */
     if (s->drill.depthM > 0.05f)
     {
         const Vector2 bit = DashLerp(top, bot, s->drill.depthM / DRILL_TARGET_M);
         const Vector2 hole[2] = {top, bit};
-        c2d_polyline(hole, 2, RGBA8(0xff, 0xc8, 0x4d, 0.95f), 2.2f);
+        const Color cut = RGBA8(0x35, 0xd8, 0xee, 1.0f);
+        c2d_shadow_begin();
+        c2d_polyline(hole, 2, cut, 4.0f);
+        c2d_shadow_end(cut, 5.0f);
+        c2d_polyline(hole, 2, cut, 4.0f);
+        c2d_disc(bit, 5.5f, cut);
     }
 }
 
@@ -505,7 +523,7 @@ void DashCutPoint(const SurveyDashState *s, float *u, float *v)
 }
 
 /* How far the reveal has got, eased: 1 when none is running. */
-static float DashRevealF(const SurveyDashState *s)
+float DashRevealF(const SurveyDashState *s)
 {
     if (s->revealT < 0.0f) return 1.0f;
     const float t = Clampf01v(s->revealT / DASH_REVEAL_S);
@@ -572,36 +590,29 @@ SurveyDashPhase SurveyDash_Phase(const SurveyDashState *s)
     return SDP_PLANNED;
 }
 
-/* The drill bar is dead until there is a hole to drill: a site AND a depth.
- * Before that it would only be a second way to choose a depth for a hole
- * that has no site. */
-static bool DashBarLive(const SurveyDashState *s)
+/* The stage: where the block is, and where a tap means the ground. Its
+ * furniture -- the delineation button, the ticker -- is not ground. */
+bool DashInStage(Vector2 p)
 {
-    const SurveyDashPhase ph = SurveyDash_Phase(s);
-    return ph != SDP_AIM && ph != SDP_STRETCH;
+    if (p.x < STAGE_X || p.x > STAGE_X + STAGE_W || p.y < 0.0f || p.y > TICK_Y - 4.0f) return false;
+    if (DashDelin_Over(p)) return false;
+    return true;
 }
 
-/* The drill bar's face -- the hole and the string, the part a click starts
- * and drives. The same rect the press tests. */
-bool DashOverFace(Vector2 p)
-{
-    float fx, fy, fw, fh;
-    Dash_DrillBarFace(RIGHT_X, PANE_TOP, RIGHT_W, MAIN_H, &fx, &fy, &fw, &fh);
-    return p.x >= fx && p.x <= fx + fw && p.y >= fy && p.y <= fy + fh;
-}
-
-bool DashInMid(Vector2 p)
-{
-    return p.x >= MID_X && p.x <= MID_X + MID_W && p.y >= PANE_TOP && p.y <= PANE_TOP + PANE_H;
-}
-
-
-static bool DashInLog(Vector2 p);
+static bool DashInLog(const SurveyDashState *s, Vector2 p);
 static bool DashLogPress(SurveyDashState *s, Vector2 d);
 
-/* over one of the log's scrollbar parts: the arrows or the track */
-static bool DashOverLogBar(Vector2 p)
+/* the whole ticker is the way into the log, not only its LOG button: it is a
+   long, low target, and a thumb should not have to find the end of it */
+static bool DashTickerOver(Vector2 p)
 {
+    return p.x >= TICK_X && p.x <= TICK_X + TICK_W && p.y >= TICK_Y && p.y <= TICK_Y + TICK_H;
+}
+
+/* over one of the open log's scrollbar parts: the arrows or the track */
+static bool DashOverLogBar(const SurveyDashState *s, Vector2 p)
+{
+    if (!s->logOpen) return false;
     Rectangle up, down, track;
     Dash_LogBar(LOG_X, LOG_Y, LOG_W, LOG_H, &up, &down, &track);
     return CheckCollisionPointRec(p, up) || CheckCollisionPointRec(p, down) ||
@@ -611,136 +622,52 @@ static bool DashOverLogBar(Vector2 p)
 SurveyDashCursor SurveyDash_Cursor(const SurveyDashState *s)
 {
     if (!s || !s->started || !s->pointerIn) return SDC_ARROW;
+    const Vector2 p = s->pointer;
+    if (s->logDrag) return SDC_HAND;
+    if (DashInLog(s, p)) return DashOverLogBar(s, p) ? SDC_HAND : SDC_ARROW;
+
+    /* the furniture: everything that answers a tap says so */
+    if (DashTickerOver(p) || DashDelin_Over(p) || DashColumn_TabAt(p) >= 0 ||
+        DashDock_Hit(s, p) >= 0 || DashOverCtrl(s, p)) return SDC_HAND;
+    if (DashColumn_OverButton(p)) return DashColumn_ButtonLive(s) ? SDC_HAND : SDC_ARROW;
+    if (DashColumn_OverWell(s, p)) return DashColumn_ButtonLive(s) ? SDC_HAND : SDC_ARROW;
+    if (p.x < STAGE_X || p.x > STAGE_X + STAGE_W) return SDC_ARROW;
+
     if (s->coreHover >= 0 && SurveyDash_Phase(s) != SDP_STRETCH) return SDC_HAND;
     if (DashWantsGrab(s)) return SDC_HIDDEN;           /* the console draws the hand */
-    if (s->logDrag || DashOverLogBar(s->pointer)) return SDC_HAND;
     switch (SurveyDash_Phase(s))
     {
-        /* The drill is the pointer where it can site a hole -- over the
-         * block's pane. Over the rack or the bar it would be pointing at
-         * things it cannot collar. */
+        /* the drill only where it could collar -- over the cap; the sides are
+           the grab hand (above), and everywhere else is the arrow */
         case SDP_AIM:
         case SDP_COMPLETE:
-            /* the drill only where it could collar -- over the cap; the sides
-               are the grab hand (above), and everywhere else is the arrow */
             return (s->aimArmed && s->aimOn) ? SDC_HIDDEN : SDC_ARROW;
-        /* the arrow is the precise thing to pick a height with */
-        case SDP_STRETCH:
-            return DashOverCtrl(s, s->pointer) ? SDC_HAND : SDC_ARROW;
-        /* the bar is now a button: the hand says so */
-        case SDP_PLANNED:
-            return (DashOverFace(s->pointer) || DashOverCtrl(s, s->pointer)) ? SDC_HAND : SDC_ARROW;
-        case SDP_DRILLING:
-            return (DashOverFace(s->pointer) || DashOverCtrl(s, s->pointer)) ? SDC_HAND : SDC_ARROW;
+        /* the arrow is the precise thing to pick a height with; a planned or
+           running hole is driven from the column */
+        default:
+            return SDC_ARROW;
     }
-    return SDC_ARROW;
 }
 
-/* ---- THE TITLE-ROW CONTROL: CANCEL, then ABORT --------------------------
- *
- * One slot in the drill bar's title row, holding whatever takes the last
- * step back.
- *
- *   STRETCH, PLANNED  CANCEL -- exactly what a right-click does
- *                     (SurveyDash_Cancel). A phone has no right-click, so
- *                     without it a misplaced site could only be drilled.
- *   DRILLING          ABORT -- ends work under way. The hole is left at the
- *                     depth the bit reached.
- *
- * Drawn over the bar's veil, so it is live while the bar itself is dimmed. */
-#define DASH_CTRL_W 104.0f
-#define DASH_CTRL_H  30.0f
-#define DASH_CTRL_X (RIGHT_X + RIGHT_W - DASH_CTRL_W - 24.0f)
-#define DASH_CTRL_Y (PANE_TOP + 18.0f)
-
-typedef enum { DASH_CTRL_NONE, DASH_CTRL_CANCEL, DASH_CTRL_ABORT } DashCtrl;
-
-static DashCtrl DashTitleCtrl(const SurveyDashState *s)
+/* THE DELINEATION, this frame. The monitor climbs with the fog: one model,
+ * read between the same two states over the same seconds. The tier word
+ * flips half way through, from the model as it stood to the model now. */
+float DashDelinNow(const SurveyDashState *s, const char **tier, bool *measured)
 {
-    switch (SurveyDash_Phase(s))
+    const float to = DashKnow_Delineation(s->know, DK_LATTICE, DRILL_TARGET_M);
+    float delin = to;
+    DashKnowledge *tierFrom = s->know;
+    if (s->revealT >= 0.0f)
     {
-        case SDP_STRETCH:
-        case SDP_PLANNED:  return DASH_CTRL_CANCEL;
-        case SDP_DRILLING: return DASH_CTRL_ABORT;
-        default:           return DASH_CTRL_NONE;
+        DashKnowledge *from = (DashKnowledge *)&s->fogFrom;   /* its cache is written */
+        const float was = DashKnow_Delineation(from, DK_LATTICE, DRILL_TARGET_M);
+        const float rf = DashRevealF(s);
+        delin = was + (to - was) * rf;
+        if (rf < 0.5f) tierFrom = from;
     }
-}
-
-bool DashOverCtrl(const SurveyDashState *s, Vector2 p)
-{
-    return DashTitleCtrl(s) != DASH_CTRL_NONE &&
-           p.x >= DASH_CTRL_X && p.x <= DASH_CTRL_X + DASH_CTRL_W &&
-           p.y >= DASH_CTRL_Y && p.y <= DASH_CTRL_Y + DASH_CTRL_H;
-}
-
-static void DashDrawCtrl(const SurveyDashState *s)
-{
-    const DashCtrl k = DashTitleCtrl(s);
-    if (k == DASH_CTRL_NONE) return;
-    const bool hot = s->pointerIn && DashOverCtrl(s, s->pointer);
-    const float x = DASH_CTRL_X, y = DASH_CTRL_Y, w = DASH_CTRL_W, h = DASH_CTRL_H;
-    const C2DCorner cr[4] = {{x, y, 6.0f}, {x + w, y, 6.0f}, {x + w, y + h, 6.0f}, {x, y + h, 6.0f}};
-    Vector2 v[64];
-    const int n = c2d_rpoly_pts(cr, 4, 0.0f, 0.0f, v, 63);
-    const bool abort = k == DASH_CTRL_ABORT;
-    /* ABORT is red: it stops work. CANCEL is the console's own cyan: it only
-       takes back a choice. */
-    const Color fill = abort ? (hot ? RGBA8(0x5a, 0x14, 0x14, 0.95f) : RGBA8(0x2a, 0x0c, 0x10, 0.92f))
-                             : (hot ? RGBA8(0x0c, 0x3a, 0x4c, 0.95f) : RGBA8(0x06, 0x1e, 0x2a, 0.92f));
-    const Color ink = abort ? RGBA8(0xff, 0x5a, 0x5a, hot ? 1.0f : 0.85f)
-                            : RGBA8(0x35, 0xd8, 0xee, hot ? 1.0f : 0.85f);
-    c2d_fill_poly(v, n, fill);
-    v[n] = v[0];
-    c2d_polyline(v, n + 1, ink, hot ? 1.8f : 1.4f);
-    const float gx = x + 17.0f, gy = y + h * 0.5f;
-    if (abort)
-        c2d_rect(gx - 5.0f, gy - 5.0f, 10.0f, 10.0f, ink);            /* a stop square */
-    else
-    {
-        const Vector2 a[2] = {{gx - 5.0f, gy - 5.0f}, {gx + 5.0f, gy + 5.0f}};
-        const Vector2 b[2] = {{gx + 5.0f, gy - 5.0f}, {gx - 5.0f, gy + 5.0f}};
-        c2d_polyline(a, 2, ink, 2.2f);                                  /* a cross */
-        c2d_polyline(b, 2, ink, 2.2f);
-    }
-    c2d_text(C2D_W700, 14.0f, abort ? "ABORT" : "CANCEL", x + 32.0f, gy + 5.0f, ink,
-             C2D_ALIGN_LEFT, C2D_BASELINE_ALPHABETIC);
-}
-
-/* ---- THE DRILL BAR'S STATE ---------------------------------------------
- *
- * Dimmed while there is nothing to drill, so the player's eye goes to the
- * block, where the next act is. Once a hole is planned the face breathes
- * amber until it is started: the bar has become the button. */
-static void DashDrawBarState(const SurveyDashState *s)
-{
-    if (!DashBarLive(s))
-    {
-        const C2DCorner cr[4] = {{RIGHT_X, PANE_TOP, 12.0f}, {RIGHT_X + RIGHT_W, PANE_TOP, 12.0f},
-                                 {RIGHT_X + RIGHT_W, PANE_TOP + MAIN_H, 12.0f},
-                                 {RIGHT_X, PANE_TOP + MAIN_H, 12.0f}};
-        Vector2 v[64];
-        const Color bg = DashC_Bg();
-        c2d_fill_poly(v, c2d_rpoly_pts(cr, 4, 0.0f, 0.0f, v, 64),
-                      RGBA8(bg.r, bg.g, bg.b, 0.66f));
-        return;
-    }
-    if (SurveyDash_Phase(s) != SDP_PLANNED) return;
-
-    /* the face below the gauges -- Dash_DrillBar's own inset */
-    float fx, fy, fw, fh;
-    Dash_DrillBarFace(RIGHT_X, PANE_TOP, RIGHT_W, MAIN_H, &fx, &fy, &fw, &fh);
-    fy += 44.0f; fh -= 44.0f;
-    const float a = 0.55f + 0.40f * (0.5f + 0.5f * sinf(s->drill.t * 4.0f));
-    const C2DCorner cr[4] = {{fx, fy, 8.0f}, {fx + fw, fy, 8.0f},
-                             {fx + fw, fy + fh, 8.0f}, {fx, fy + fh, 8.0f}};
-    Vector2 v[64];
-    const int n = c2d_rpoly_pts(cr, 4, 0.0f, 0.0f, v, 63);
-    v[n] = v[0];
-    const Color c = RGBA8(0xff, 0xc8, 0x4d, a);
-    c2d_shadow_begin();
-    c2d_polyline(v, n + 1, c, 2.0f);
-    c2d_shadow_end(c, 8.0f);
-    c2d_polyline(v, n + 1, c, 2.0f);
+    if (tier) *tier = DashKnow_Tier(tierFrom, DK_LATTICE, DRILL_TARGET_M);
+    if (measured) *measured = DashKnow_IsMeasured(tierFrom, DK_LATTICE, DRILL_TARGET_M);
+    return delin;
 }
 
 void SurveyDash_Draw(SurveyDashState *s, Rectangle region, float dt)
@@ -767,19 +694,16 @@ void SurveyDash_Draw(SurveyDashState *s, Rectangle region, float dt)
 
     c2d_begin(&g_surf, DashC_Bg());
 
-    Dash_Panel(LEFT_X, PANE_TOP, LEFT_W, MAIN_H,  (Color){0, 0, 0, 0}, 12.0f, 26.0f);
-    Dash_Panel(LEFT_X, STATS_Y,  LEFT_W, STATS_H, (Color){0, 0, 0, 0}, 12.0f, 22.0f);
-    Dash_Panel(MID_X,  PANE_TOP, MID_W,  PANE_H,  (Color){0, 0, 0, 0}, 12.0f, 26.0f);
-    Dash_Panel(RIGHT_X, STATS_Y, RIGHT_W, STATS_H, (Color){0, 0, 0, 0}, 12.0f, 22.0f);
+    /* The view is the layout's, not the state's: a console reset under an
+     * older layout would otherwise keep the old centre. */
+    s->view.cx = DASH_BLOCK_CX;
+    s->view.cy = DASH_BLOCK_CY;
+    s->view.zoom = DASH_BLOCK_ZOOM;
 
-    ToolRackOpts ro = {0};
-    ro.level = 6;
-    ro.grain = false;      /* the grain tile is not wired to a seed yet */
-    c2d_save();
-    c2d_translate(DASH_RACK_X, DASH_RACK_Y);
-    c2d_scale(DASH_RACK_SCALE, DASH_RACK_SCALE_Y);
-    ToolRack_DrawB(&s->rack, 0.0f, 0.0f, &ro);
-    c2d_restore();
+    /* the hole moves on, and the column follows -- before anything reads it */
+    DashColumn_Follow(s);
+
+    DashDock_Draw(s);
 
     /* drawBlock3D (1611): callouts, brackets and the base ring are OFF in the
      * dashboard -- they belong to the block's own full-screen view. */
@@ -825,56 +749,10 @@ void SurveyDash_Draw(SurveyDashState *s, Rectangle region, float dt)
     }
     Holo3D_DrawHud(g_dashModel, &s->block, &s->view, &hud);
 
-    /* ---- the two stats blocks, under the instruments they describe ---- */
-    {
-        int sel = -1;
-        for (int i = 0; i < s->rack.slots; i++)
-            if (s->rack.tools[i].present && s->rack.tools[i].active) { sel = i; break; }
-        Dash_ToolStats(LEFT_X, STATS_Y, LEFT_W, STATS_H,
-                       sel >= 0 ? s->rack.tools[sel].name : NULL,
-                       sel >= 0 ? s->rack.tools[sel].type : NULL,
-                       sel >= 0 ? s->toolPower[sel] : 0,
-                       sel >= 0 ? s->toolTime[sel]  : 0,
-                       sel >= 0 ? s->toolCrew[sel]  : 0);
-    }
-    {
-        const DrillSim *dr = &s->drill;
-        const SurveyDashPhase ph = SurveyDash_Phase(s);
-        const char *status = dr->tripping         ? "TRIPPING"
-                           : dr->done             ? "HOLE COMPLETE"
-                           : ph == SDP_DRILLING   ? "DRILLING"
-                           : (ph == SDP_COMPLETE && s->profile.aborted) ? "ABORTED"
-                           : ph == SDP_COMPLETE   ? "AT TARGET"
-                           : ph == SDP_PLANNED    ? "READY"
-                           : "IDLE";
-        Dash_DrillStats(RIGHT_X, STATS_Y, RIGHT_W, STATS_H, dr, status);
-    }
-
     DashDrawHeightLog();
     DashDrawBorehole(s);
     DashDrawSite(s);
     DashDrawBarrels(s);
-
-    {
-        /* the monitor climbs with the fog: one model, read between the same
-           two states over the same seconds */
-        const float to = DashKnow_Delineation(s->know, DK_LATTICE, DRILL_TARGET_M);
-        float delin = to;
-        DashKnowledge *tierFrom = s->know;
-        if (s->revealT >= 0.0f)
-        {
-            const float was = DashKnow_Delineation(&s->fogFrom, DK_LATTICE, DRILL_TARGET_M);
-            delin = was + (to - was) * rf;
-            if (rf < 0.5f) tierFrom = &s->fogFrom;
-        }
-        Dash_Confidence(LOG_X, CONF_Y, LOG_W, CONF_H, delin,
-                        DashKnow_Tier(tierFrom, DK_LATTICE, DRILL_TARGET_M),
-                        DashKnow_IsMeasured(tierFrom, DK_LATTICE, DRILL_TARGET_M));
-    }
-    DashLog_Bind(&s->log);
-    s->logScroll = fminf(fmaxf(s->logScroll, 0.0f),
-                         Dash_LogMaxScroll(LOG_H, s->log.entry, s->log.count));
-    Dash_Log(LOG_X, LOG_Y, LOG_W, LOG_H, s->log.entry, s->log.count, s->logScroll);
 
     DrillSim_Step(&s->drill, dt);
     DrillProfile_Record(&s->profile, &s->drill);
@@ -899,17 +777,18 @@ void SurveyDash_Draw(SurveyDashState *s, Rectangle region, float dt)
             s->saidMeasured = true;
         }
     }
-    Dash_DrillBar(RIGHT_X, PANE_TOP, RIGHT_W, MAIN_H, "DRILL BAR",
-                  DashRuler(), DASH_RULER_TICKS, &s->drill, dt);
-    {
-        /* the drill bar's ruler, labels and all, is off limits to overlays */
-        float brx, bry0, bry1;
-        Dash_DrillBarSpan(RIGHT_X, PANE_TOP, RIGHT_W, MAIN_H, &brx, &bry0, &bry1);
-        DashKeepOut_Add((Rectangle){brx - 16.0f, bry0 - 24.0f,
-                                    RIGHT_X + RIGHT_W - (brx - 16.0f), bry1 - bry0 + 40.0f});
-    }
-    DashDrawBarState(s);
-    DashDrawCtrl(s);
+
+    /* the reveal may have ended the hole above, so the column follows again
+       before it draws -- otherwise the first frame back at AIM shows the
+       drill tab for no hole */
+    DashColumn_Follow(s);
+
+    /* the stage's furniture, over the block */
+    DashDelin_Draw(s);
+    DashPill_Draw(s);
+    DashDrawHoleTag(s);
+
+    DashColumn_Draw(s, dt);
 
     /* a pinned log stays; otherwise the one under the pointer, except while
        a depth is being stretched, when the pointer is busy */
@@ -918,6 +797,10 @@ void SurveyDash_Draw(SurveyDashState *s, Rectangle region, float dt)
         if (card < 0 && SurveyDash_Phase(s) != SDP_STRETCH) card = s->coreHover;
         DashDrawCoreCard(s, card);
     }
+
+    /* the ticker last but the cursor: the log it opens lies over the block */
+    DashLog_Bind(&s->log);
+    DashTicker_Draw(s);
 
     DashDrawCursor(s);
 
@@ -939,6 +822,55 @@ static unsigned int DashHoleSeed(float u, float v)
     return (unsigned int)(u * 4096.0f) * 73856093u ^ (unsigned int)(v * 4096.0f) * 19349663u;
 }
 
+/* STOP THE STRING: the hole is real to the depth the bit reached, and the
+ * model learns from it the same as from one that landed on its plan. */
+static void DashAbort(SurveyDashState *s)
+{
+    const float at = s->drill.depthM;
+    if (!DrillSim_Abort(&s->drill)) return;
+    DrillProfile_Abort(&s->profile, &s->drill);
+    char msg[96];
+    if (at >= DASH_MIN_HOLE_M)
+    {
+        DashBeginReveal(s);
+        DashKnow_Add(s->know, s->siteI, s->siteJ, at);
+        DashKeepCore(s, at);
+        snprintf(msg, sizeof(msg), "Drilling aborted. Hole left at %d m and logged.",
+                 (int)(at + 0.5f));
+    }
+    else
+    {
+        snprintf(msg, sizeof(msg), "Drilling aborted at the collar. Nothing to log.");
+        DashEndHole(s);                   /* nothing to take in: straight back */
+    }
+    DashLog_Push(s, s->drill.t, msg, NULL);
+}
+
+/* The first press STARTS the drill; every later one drives it. Input on
+ * PRESS, not release: the loop is a rhythm the player keeps, and waiting for
+ * the button to come up puts a lag between the tap and the kick. */
+static void DashDrive(SurveyDashState *s)
+{
+    const SurveyDashPhase ph = SurveyDash_Phase(s);
+    if (ph == SDP_PLANNED)
+    {
+        if (DrillSim_Start(&s->drill))
+        {
+            char msg[96];
+            snprintf(msg, sizeof(msg), "Drilling to %d m. Tap to drive the bit.",
+                     (int)(s->drill.targetM + 0.5f));
+            DashLog_Push(s, s->drill.t, msg, NULL);
+            s->btnKick = 1.0f;
+        }
+        return;
+    }
+    if (ph == SDP_DRILLING)
+    {
+        DrillSim_Bite(&s->drill);
+        s->btnKick = 1.0f;
+    }
+}
+
 void SurveyDash_Press(SurveyDashState *s, Rectangle region, Vector2 screenPt)
 {
     if (!s || !s->started) return;
@@ -949,90 +881,97 @@ void SurveyDash_Press(SurveyDashState *s, Rectangle region, Vector2 screenPt)
     s->onBlock = (d.x >= DASH_BLOCK_X0 && d.x <= DASH_BLOCK_X1 &&
                   d.y >= DASH_BLOCK_Y0 && d.y <= DASH_BLOCK_Y1);
 
-    /* the log's scrollbar: a step, a page, or the start of a thumb drag */
-    if (DashInLog(d) && DashLogPress(s, d))
+    /* THE OPEN LOG lies over the stage: its scrollbar takes a press, a press
+     * on its rows is only reading, and a press on the stage outside it
+     * closes it -- and does nothing else, so closing the log never sites a
+     * hole by accident. */
+    if (s->logOpen)
     {
-        if (!s->logDrag) s->down = false;          /* a tap: consumed */
-        return;
+        if (DashInLog(s, d))
+        {
+            DashLogPress(s, d);
+            if (!s->logDrag) s->down = false;
+            return;
+        }
+        if (DashInStage(d))
+        {
+            s->logOpen = false;
+            s->down = false;
+            return;
+        }
     }
 
-    /* CANCEL answers even while the bar is dimmed -- it is drawn over the
-     * veil. The press is consumed, so the release does nothing more. */
-    if (DashTitleCtrl(s) == DASH_CTRL_CANCEL && DashOverCtrl(s, d))
+    /* the stage's furniture */
+    if (DashTickerOver(d))
     {
-        SurveyDash_Cancel(s);
+        s->logOpen = !s->logOpen;
+        s->logScroll = 0.0f;
+        s->down = false;
+        return;
+    }
+    if (DashDelin_Over(d))
+    {
+        s->colTab = s->colTab == DASH_TAB_MAP ? DASH_TAB_DRILL : DASH_TAB_MAP;
         s->down = false;
         return;
     }
 
-    /* Nothing else on the drill bar answers until a hole is planned -- it is
-     * drawn dimmed until then, and a dimmed control that still worked would
-     * be lying. */
-    if (!DashBarLive(s)) return;
-    /* A finished hole is being taken in, and the bar resets when the cavity
-       has closed: it takes no more taps. (Its ruler used to deepen the
-       finished hole -- see the graveyard, deepen-finished-hole.md.) */
-    if (SurveyDash_Phase(s) == SDP_COMPLETE) return;
-
-    if (DashTitleCtrl(s) == DASH_CTRL_ABORT && DashOverCtrl(s, d))
+    /* the dock: report the pick, do not act on it. The game owns the
+     * selection and hands it back on the next feed, so the dock can never
+     * disagree with SurveyConsole::SelectedTool. A harness with no game
+     * behind it takes the pick and feeds it straight back -- the same
+     * handshake, not a second code path. */
     {
-        const float at = s->drill.depthM;
-        if (DrillSim_Abort(&s->drill))
+        const int slot = DashDock_Hit(s, d);
+        if (slot >= 0)
         {
-            DrillProfile_Abort(&s->profile, &s->drill);
-            char msg[96];
-            /* the hole is real to the depth it reached, and the model learns
-               from it the same as from one that landed on its plan */
-            if (at >= DASH_MIN_HOLE_M)
+            s->toolPick = slot;
+            s->down = false;
+            return;
+        }
+        if (d.x < STAGE_X) { s->down = false; return; }
+    }
+
+    /* the column */
+    if (d.x >= COL_X)
+    {
+        s->down = false;
+        const int tab = DashColumn_TabAt(d);
+        if (tab >= 0) { s->colTab = tab; return; }
+        if (DashOverCtrl(s, d))
+        {
+            if (DashColumn_Ctrl(s) == DASH_CTRL_CANCEL) SurveyDash_Cancel(s);
+            else                                       DashAbort(s);
+            return;
+        }
+        if (DashColumn_OverButton(d))
+        {
+            DashDrive(s);
+            return;
+        }
+        /* the well answers once a hole is planned, and not while a finished
+           one is being taken in (its ruler used to deepen the finished hole
+           -- see the graveyard, deepen-finished-hole.md) */
+        if (DashColumn_OverWell(s, d) && DashColumn_ButtonLive(s))
+        {
+            /* C6: the ruler re-plans the depth -- deeper from where the bit
+             * stopped, or shorter before it gets there. Checked before the
+             * face, because a click on it must re-plan rather than drill. */
+            const float pick = DashColumn_PickDepth(s, d);
+            if (pick >= 0.0f)
             {
-                DashBeginReveal(s);
-                DashKnow_Add(s->know, s->siteI, s->siteJ, at);
-                DashKeepCore(s, at);
-                snprintf(msg, sizeof(msg), "Drilling aborted. Hole left at %d m and logged.",
-                         (int)(at + 0.5f));
+                const float m = fmaxf(roundf(pick), DASH_MIN_HOLE_M);
+                DrillSim_SetTarget(&s->drill, m);
+                DrillProfile_Plan(&s->profile, s->siteI, s->siteJ, s->drill.targetM, s->drill.t);
+                char msg[96];
+                snprintf(msg, sizeof(msg), "Hole re-planned to %d m.", (int)m);
+                DashLog_Push(s, s->drill.t, msg, NULL);
+                return;
             }
-            else
-            {
-                snprintf(msg, sizeof(msg), "Drilling aborted at the collar. Nothing to log.");
-                DashEndHole(s);                   /* nothing to take in: straight back */
-            }
-            DashLog_Push(s, s->drill.t, msg, NULL);
+            DashDrive(s);
         }
         return;
     }
-
-    /* C6: the ruler re-plans the depth -- deeper from where the bit stopped,
-     * or shorter before it gets there. Checked before the face, because it
-     * sits inside the bar and a click on it must re-plan rather than drill. */
-    const float pick = Dash_DrillBarPickDepth(RIGHT_X, PANE_TOP, RIGHT_W, MAIN_H, d.x, d.y);
-    if (pick >= 0.0f)
-    {
-        const float m = fmaxf(roundf(pick), DASH_MIN_HOLE_M);
-        DrillSim_SetTarget(&s->drill, m);
-        DrillProfile_Plan(&s->profile, s->siteI, s->siteJ, s->drill.targetM, s->drill.t);
-        char msg[96];
-        snprintf(msg, sizeof(msg), "Hole re-planned to %d m.", (int)m);
-        DashLog_Push(s, s->drill.t, msg, NULL);
-        return;
-    }
-
-    /* The first tap on the face STARTS the drill; every later one drives
-     * it. Input on PRESS, not release: the loop is a rhythm the player
-     * keeps, and waiting for the button to come up puts a lag between the
-     * tap and the kick. */
-    if (!DashOverFace(d)) return;
-    if (SurveyDash_Phase(s) == SDP_PLANNED)
-    {
-        if (DrillSim_Start(&s->drill))
-        {
-            char msg[96];
-            snprintf(msg, sizeof(msg), "Drilling to %d m. Tap the bar to drive the bit.",
-                     (int)(s->drill.targetM + 0.5f));
-            DashLog_Push(s, s->drill.t, msg, NULL);
-        }
-        return;
-    }
-    DrillSim_Bite(&s->drill);
 }
 
 void SurveyDash_Hover(SurveyDashState *s, Rectangle region, Vector2 screenPt)
@@ -1043,11 +982,15 @@ void SurveyDash_Hover(SurveyDashState *s, Rectangle region, Vector2 screenPt)
     s->pointerIn = (d.x >= 0.0f && d.x <= (float)SURVEY_DASH_DESIGN_W &&
                     d.y >= 0.0f && d.y <= (float)SURVEY_DASH_DESIGN_H);
 
-    s->coreHover = (g_dashModel && s->pointerIn) ? DashBarrelAt(s, d) : -1;
+    /* under the open log, or off the stage, the block is not being pointed at */
+    const bool onStage = s->pointerIn && DashInStage(d) && !DashInLog(s, d);
+    s->coreHover = (g_dashModel && onStage) ? DashBarrelAt(s, d) : -1;
 
     /* over the block's sides -- not its cap, which is where holes are sited
        -- the pointer is for turning the block */
     s->overBody = false;
+    s->aimOn = false;
+    if (!onStage) return;
     if (g_dashModel && s->coreHover < 0 &&
         d.x >= DASH_BLOCK_X0 && d.x <= DASH_BLOCK_X1 && d.y >= DASH_BLOCK_Y0 && d.y <= DASH_BLOCK_Y1)
     {
@@ -1055,7 +998,6 @@ void SurveyDash_Hover(SurveyDashState *s, Rectangle region, Vector2 screenPt)
         s->overBody = !Holo3D_HitCap(g_dashModel, d.x, d.y, &u, &v) && Holo3D_Hit(g_dashModel, d.x, d.y) >= 0;
     }
 
-    s->aimOn = false;
     if (!s->aimArmed || !g_dashModel) return;
     /* on a barrel the pointer is picking a log, not a site */
     if (s->coreHover >= 0 && SurveyDash_Phase(s) != SDP_STRETCH) return;
@@ -1064,15 +1006,15 @@ void SurveyDash_Hover(SurveyDashState *s, Rectangle region, Vector2 screenPt)
     s->aimOn = Holo3D_HitCap(g_dashModel, d.x, d.y, &s->aimU, &s->aimV);
 }
 
-static bool DashInLog(Vector2 p)
+static bool DashInLog(const SurveyDashState *s, Vector2 p)
 {
-    return p.x >= LOG_X && p.x <= LOG_X + LOG_W && p.y >= LOG_Y && p.y <= LOG_Y + LOG_H;
+    return DashLog_Over(s, p);
 }
 
 void SurveyDash_Wheel(SurveyDashState *s, Rectangle region, Vector2 screenPt, float notches)
 {
     if (!s || !s->started || notches == 0.0f) return;
-    if (!DashInLog(SurveyDash_ToDesign(region, screenPt))) return;
+    if (!DashInLog(s, SurveyDash_ToDesign(region, screenPt))) return;
     /* up is newer: the newest entry is at the top */
     s->logScroll -= notches * Dash_LogRowH();
 }
@@ -1140,12 +1082,12 @@ void SurveyDash_Release(SurveyDashState *s, Rectangle region, Vector2 screenPt)
     }
     const Vector2 d = SurveyDash_ToDesign(region, screenPt);
     s->block.fast = false;
-    const bool inMid = DashInMid(d);
-    if (s->down && !s->moved && DashStretching(s) && inMid)
+    const bool onStage = DashInStage(d);
+    if (s->down && !s->moved && DashStretching(s) && onStage)
     {
-        /* The tap that ends the stretch. Anywhere in the middle pane, not
-         * only on the block -- the base of the column can sit below the
-         * block's own rectangle, and reaching for 120 m should not miss. */
+        /* The tap that ends the stretch. Anywhere on the stage, not only on
+         * the block -- the base of the column can sit below the block's own
+         * rectangle, and reaching for 120 m should not miss. */
         const float m = DashStretchMetres(s, d);
         DrillSim_SetTarget(&s->drill, m);
         s->depthPicked = true;
@@ -1153,7 +1095,7 @@ void SurveyDash_Release(SurveyDashState *s, Rectangle region, Vector2 screenPt)
            with its site and target, and fills once the drill is started. */
         DrillProfile_Plan(&s->profile, s->siteI, s->siteJ, m, s->drill.t);
         char msg[96];
-        snprintf(msg, sizeof(msg), "Hole planned to %d m. Tap the drill bar to dig; CANCEL undoes.",
+        snprintf(msg, sizeof(msg), "Hole planned to %d m. START DIGGING when ready; CANCEL undoes.",
                  (int)m);
         DashLog_Push(s, s->drill.t, msg, NULL);
     }
@@ -1181,7 +1123,7 @@ void SurveyDash_Release(SurveyDashState *s, Rectangle region, Vector2 screenPt)
                  * to be the tool in hand. Without this the block answered taps
                  * whatever was selected, which made the rack decorative. */
                 DashLog_Push(s, s->drill.t,
-                             "Select the DRILL in the rack before siting a hole.", NULL);
+                             "Pick the DRILL in the dock before siting a hole.", NULL);
             }
             else if (s->drill.running)
             {
@@ -1220,23 +1162,6 @@ void SurveyDash_Release(SurveyDashState *s, Rectangle region, Vector2 screenPt)
                 }
             }
         }
-        else
-        {
-            /* rack-local units: undo the translate and the scale, in that
-               order, exactly as the draw applied them */
-            const float rx = (d.x - DASH_RACK_X) / DASH_RACK_SCALE;
-            const float ry = (d.y - DASH_RACK_Y) / DASH_RACK_SCALE_Y;
-            const int slot = ToolRack_HitTestB(rx, ry, s->rack.slots);
-            if (slot >= 0 && s->rack.tools[slot].present)
-            {
-                /* Report it, do not act on it. The game owns the selection
-                 * and hands it back on the next feed, so the rack can never
-                 * disagree with SurveyConsole::SelectedTool. A harness with no
-                 * game behind it takes the pick and feeds it straight back --
-                 * the same handshake, not a second code path. */
-                s->toolPick = slot;
-            }
-        }
     }
     s->down = false;
     s->moved = false;
@@ -1245,7 +1170,6 @@ void SurveyDash_Release(SurveyDashState *s, Rectangle region, Vector2 screenPt)
 void SurveyDash_Cancel(SurveyDashState *s)
 {
     if (!s || !s->started) return;
-    char msg[96];
     switch (SurveyDash_Phase(s))
     {
         case SDP_STRETCH:
@@ -1262,7 +1186,7 @@ void SurveyDash_Cancel(SurveyDashState *s)
             DashLog_Push(s, s->drill.t, "Depth cancelled. Pull down to choose again.", NULL);
             return;
         case SDP_DRILLING:
-            DashLog_Push(s, s->drill.t, "The drill is running. ABORT on the drill bar stops it.", NULL);
+            DashLog_Push(s, s->drill.t, "The drill is running. ABORT, in the DRILL column, stops it.", NULL);
             return;
         case SDP_AIM:
         case SDP_COMPLETE:

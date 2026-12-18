@@ -131,7 +131,7 @@ static std::unique_ptr<Unit> MakeUnit(PlaytestContext& ctx)
     // people actually use on a phone; an unreachable feature is not a
     // feature (docs/guides/feature-completeness.md).
     unit->PublicShowMessage("[PLAYTEST] Tap the block to site a hole, pull down for a depth, "
-                            "then tap the drill bar to dig. RESOURCE opens the statement.");
+                            "then START DIGGING. RESOURCE opens the statement.");
     return unit;
 }
 
@@ -290,12 +290,16 @@ static void UpdateDrawFrame(void* arg)
     DisplayScale_BeginFrame();
     ctx.renderManager->DrawUnitView(ctx.unit.get(), *ctx.timeManager);
 
-    // On-screen controls (touch-friendly), tucked into the top bar
-    float bx = ctx.screenWidth - 460.0f;
-    wantTierUp |= PlaytestButton({bx, 14.0f, 80.0f, 28.0f}, "TIER UP", {80, 225, 255, 255});
-    wantReset |= PlaytestButton({bx + 88.0f, 14.0f, 70.0f, 28.0f}, "RESET", {255, 200, 80, 255});
-    wantDig |= PlaytestButton({bx + 166.0f, 14.0f, 80.0f, 28.0f}, "DIG SPOT",
-                              {80, 230, 150, 255});
+    /* On-screen controls (touch-friendly), stacked in the foot of the tool
+       dock. The console's header now carries the module tabs and the energy
+       chip, and its dock runs the full height down the left, so the top bar
+       and the old letterbox bar these used to sit in are both taken; the
+       dock's lower half is empty until more tools are built. */
+    const float bx = 6.0f, bw = 64.0f, bh = 24.0f, bstep = 30.0f;
+    const float by = ctx.screenHeight - 16.0f - 6.0f * bstep;
+    wantTierUp |= PlaytestButton({bx, by, bw, bh}, "TIER UP", {80, 225, 255, 255});
+    wantReset |= PlaytestButton({bx, by + bstep, bw, bh}, "RESET", {255, 200, 80, 255});
+    wantDig |= PlaytestButton({bx, by + 2.0f * bstep, bw, bh}, "DIG SPOT", {80, 230, 150, 255});
 
     /* DEBUG DIALS, playtest only. DRILL multiplies how fast the bit cuts:
        at x40 the start and two taps take it about half way down the 120 m
@@ -307,14 +311,14 @@ static void UpdateDrawFrame(void* arg)
         static const float kGain[3] = {1.0f, 2.0f, 3.0f};
         const Color dbg = {230, 120, 255, 255};
         const char* sl = TextFormat("DRILL x%d", static_cast<int>(DrillSim_Speed()));
-        if (PlaytestButton({bx - 196.0f, 14.0f, 88.0f, 28.0f}, sl, dbg) || IsKeyPressed(KEY_F6))
+        if (PlaytestButton({bx, by + 3.0f * bstep, bw, bh}, sl, dbg) || IsKeyPressed(KEY_F6))
         {
             int i = 0;
             while (i < 4 && kSpeed[i] != DrillSim_Speed()) i++;
             DrillSim_SetSpeed(kSpeed[(i + 1) % 4]);
         }
         const char* gl = TextFormat("KNOW x%d", static_cast<int>(DashKnow_DebugGain()));
-        if (PlaytestButton({bx - 102.0f, 14.0f, 88.0f, 28.0f}, gl, dbg) || IsKeyPressed(KEY_F7))
+        if (PlaytestButton({bx, by + 4.0f * bstep, bw, bh}, gl, dbg) || IsKeyPressed(KEY_F7))
         {
             int i = 0;
             while (i < 3 && kGain[i] != DashKnow_DebugGain()) i++;
@@ -334,16 +338,16 @@ static void UpdateDrawFrame(void* arg)
        read BETWEEN decisions rather than during one, so it folds behind a
        chip and opens over the console when you ask for it.
 
-       The chip lives in the letterbox bar, which is the one part of the
-       screen the console does not use. */
-    if (PlaytestButton({10.0f, 300.0f, 116.0f, 26.0f}, "RESOURCE",
+       The chip is the last of the stack in the dock's foot; the statement
+       opens on the stage beside it, clear of the ticker. */
+    if (PlaytestButton({bx, by + 5.0f * bstep, bw, bh}, "RESOURCE",
                        ctx.statementOpen ? Color{80, 230, 150, 255}
                                          : Color{80, 225, 255, 255}))
     {
         ctx.statementOpen = !ctx.statementOpen;
     }
     if (ctx.statementOpen)
-        PlaytestDrawStatement(*ctx.unit, 18.0f, 430.0f, 250.0f, 96.0f);
+        PlaytestDrawStatement(*ctx.unit, 86.0f, by + 2.0f * bstep, 250.0f, 96.0f);
 
     // Build stamp, bottom-right: the git SHA this binary was configured
     // from, plus the live framebuffer, so a screenshot answers both "which

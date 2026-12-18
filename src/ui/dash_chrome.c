@@ -96,39 +96,6 @@ static void DcCondensed(C2DWeight w, float size, float sx, const char *s,
     c2d_restore();
 }
 
-/* ---------- panel (1328) ---------------------------------------------- */
-void Dash_Panel(float x, float y, float w, float h, Color fill, float r, float leg)
-{
-    if (r <= 0.0f) r = 12.0f;
-    if (leg <= 0.0f) leg = 26.0f;
-    if (fill.a > 0) DcRRectFill(x, y, w, h, r, fill);
-    DcRRectStroke(x, y, w, h, r, C_line, 1.5f);
-
-    /* four corner brackets, each a 5-point polyline through the rounded
-     * corner -- lineCap butt, so no round joints here */
-    const Vector2 tl[5] = {{x, y + leg}, {x, y + r}, {x + r * 0.3f, y + r * 0.3f}, {x + r, y}, {x + leg, y}};
-    const Vector2 tr[5] = {{x + w - leg, y}, {x + w - r, y}, {x + w - r * 0.3f, y + r * 0.3f}, {x + w, y + r}, {x + w, y + leg}};
-    const Vector2 bl[5] = {{x, y + h - leg}, {x, y + h - r}, {x + r * 0.3f, y + h - r * 0.3f}, {x + r, y + h}, {x + leg, y + h}};
-    const Vector2 br[5] = {{x + w - leg, y + h}, {x + w - r, y + h}, {x + w - r * 0.3f, y + h - r * 0.3f}, {x + w, y + h - r}, {x + w, y + h - leg}};
-    c2d_polyline(tl, 5, C_accent, 2.0f);
-    c2d_polyline(tr, 5, C_accent, 2.0f);
-    c2d_polyline(bl, 5, C_accent, 2.0f);
-    c2d_polyline(br, 5, C_accent, 2.0f);
-
-    /* gaps punched after each leg, in the background colour */
-    const float gh[4][2] = {{x + leg, y}, {x + w - leg - 5.0f, y}, {x + leg, y + h}, {x + w - leg - 5.0f, y + h}};
-    for (int i = 0; i < 4; i++) c2d_rect(gh[i][0], gh[i][1] - 2.0f, 5.0f, 4.0f, C_bg);
-    const float gv[4][2] = {{x, y + leg}, {x, y + h - leg - 5.0f}, {x + w, y + leg}, {x + w, y + h - leg - 5.0f}};
-    for (int i = 0; i < 4; i++) c2d_rect(gv[i][0] - 2.0f, gv[i][1], 4.0f, 5.0f, C_bg);
-}
-
-float Dash_Title(const char *str, float x, float y, float size, float underline)
-{
-    DcCondensed(C2D_W700, size, 0.9f, str, x, y, C_title);
-    if (underline > 0.0f) c2d_rect(x, y + 10.0f, underline, 3.5f, C_underline);
-    return c2d_measure(C2D_W700, size, str) * 0.9f;
-}
-
 /* ---------- glyphs (1359), the ones the chips use --------------------- */
 static void GlyphBolt(float x, float y, float s, Color c)
 {
@@ -287,6 +254,11 @@ static void DcRichText(float x, float y, float maxX, const DashLogPart *parts, i
     }
 }
 
+void Dash_LogLine(float x, float y, float maxX, const DashLogEntry *e)
+{
+    if (e) DcRichText(x, y, maxX, e->parts, e->partCount);
+}
+
 static void DcScrollbar(float x, float y, float h, float f0, float f1)
 {
     DcRRectFill(x, y, 22.0f, h, 6.0f, C_track);
@@ -422,10 +394,13 @@ float Dash_LogThumb(float x, float y, float w, float h, const DashLogEntry *e, i
 
 /* ---------- the drill bar (1544, 1567) -------------------------------- */
 #define DC_RULER_MINOR_M 5.0f
-/* The ruler's own strip at the right of the drill bar's face: the ruler line
- * at x + w - 100 (DcRulerSpan), less a 12-unit gap to the well; the labels
- * end 12 short of the face's edge. */
+/* The ruler's own strip at the right of the well: the ruler line at
+ * x + w - DC_RULER_STRIP (Dash_WellSpan), 12 units clear of the rock; the
+ * labels end 12 short of the well's edge. */
 #define DC_RULER_STRIP   86.0f
+/* The surface sits this far below the well's top edge: the powerhead stands
+ * on the collar and needs the room above it. */
+#define DC_WELL_HEAD     54.0f
 /* The well's floor sits this far above the face's bottom edge: the ruler's
  * last label (120 m) hangs 6 below its tick and needs clear air under it. */
 #define DC_WELL_FOOT     22.0f
@@ -769,33 +744,6 @@ static float DcRnd(void)
 typedef struct DcChipP { float x, y, a, up; Color col; bool live; } DcChipP;
 static DcChipP g_chips[DC_CHIPS_MAX];
 
-void Dash_DrillBarFace(float x, float y, float w, float h,
-                       float *fx, float *fy, float *fw, float *fh)
-{
-    if (fx) *fx = x + 30.0f;
-    if (fy) *fy = y + 80.0f;
-    if (fw) *fw = w - 44.0f;
-    if (fh) *fh = h - 102.0f;
-}
-
-/* Two gauges, the Spindle card from redline's sidebar (172-186): pressure
- * with the rock's band marked on it, and bit temperature. */
-static void DcGauge(float x, float y, float w, const char *label, float v,
-                    Color fill, float bandLo, float bandHi)
-{
-    DcLabel(label, x, y, 13.0f, C_depth, C2D_W500);
-    const float by = y + 12.0f, bh = 9.0f;
-    DcRRectFill(x, by, w, bh, 4.0f, C_track);
-    if (bandHi > bandLo)
-    {
-        const float b0 = x + w * Clampf01(bandLo), b1 = x + w * Clampf01(bandHi);
-        DcRRectFill(b0, by, b1 - b0, bh, 4.0f, RGBA(0x35, 0xd8, 0xee, 0.16f));
-    }
-    const float f = Clampf01(v);
-    if (f > 0.01f) DcRRectFill(x, by, w * f, bh, 4.0f, fill);
-    DcRRectStroke(x, by, w, bh, 4.0f, C_line, 1.0f);
-}
-
 /* A HOLE IS NOT RULED. Its walls wander a little either side of the flight
  * diameter -- the rock breaks back where it is weak -- and the loose beds
  * wander more than the basalt. Smooth value noise keyed on the depth, so a
@@ -855,14 +803,15 @@ static void DcRoughDrill(float x, float y, float w, float h,
     /* THE WELL STOPS SHORT OF THE RULER. The strata used to fill the face and
      * the ruler was drawn over them, its labels on the rock; now the well
      * takes the face less DC_RULER_STRIP and the ruler has that strip to
-     * itself, on the right (DcRulerSpan puts it there). */
+     * itself, on the right (Dash_WellSpan puts it there). */
     const float sx = x + 12.0f, sw = w - 24.0f - DC_RULER_STRIP;
-    const float top = y + 54.0f, bot = y + h - DC_WELL_FOOT;
+    const float top = y + DC_WELL_HEAD, bot = y + h - DC_WELL_FOOT;
     const float rpm = sim ? sim->rpm : 0.0f;
     const float depth = sim ? (sim->depthM - sim->lift) : 0.0f;
     /* The string runs right of the well's middle, toward the ruler it is read
-     * against, and leaves the left of the well to the rock's names. */
-    const float cx = sx + sw * 0.62f;
+     * against, and leaves the left of the well to the rock's names. 0.70 in
+     * the column's narrower well, which leaves MEGAREGOLITH room to be read. */
+    const float cx = sx + sw * 0.70f;
 
     DcRig rig;
     rig.cx = cx;
@@ -979,17 +928,19 @@ static void DcRoughDrill(float x, float y, float w, float h,
         c2d_rect(x, y, w, h, RGBA(255, 60, 20, 0.10f * (rig.heat - 0.75f) / 0.25f));
 }
 
+/* ====================================================================== */
+/* the drill well (A3)                                                     */
+/* ====================================================================== */
+
 /* C6: the ruler's own geometry, so the picker and the painter cannot drift
- * apart. Depth 0 sits at rulerY0, DRILL_TARGET_M at rulerY1. */
-static void DcRulerSpan(float x, float y, float w, float h,
-                        float *rx, float *ry0, float *ry1)
+ * apart. Depth 0 sits at ry0, DRILL_TARGET_M at ry1 -- the rig's own surface
+ * and floor (DcRoughDrill). */
+void Dash_WellSpan(float x, float y, float w, float h,
+                   float *rx, float *ry0, float *ry1)
 {
-    float fx, fy, fw, fh;
-    Dash_DrillBarFace(x, y, w, h, &fx, &fy, &fw, &fh);
-    fy += 44.0f; fh -= 44.0f;                 /* the gauges sit above */
-    if (rx)  *rx  = x + w - 100.0f;
-    if (ry0) *ry0 = fy + 54.0f;
-    if (ry1) *ry1 = fy + fh - DC_WELL_FOOT;
+    if (rx)  *rx  = x + w - DC_RULER_STRIP;
+    if (ry0) *ry0 = y + DC_WELL_HEAD;
+    if (ry1) *ry1 = y + h - DC_WELL_FOOT;
 }
 
 void Dash_DepthRuler(float x, float y0, float y1, const DashDepth *depths, int n)
@@ -997,91 +948,38 @@ void Dash_DepthRuler(float x, float y0, float y1, const DashDepth *depths, int n
     DcRuler(x, y0, y1, depths, n, 0.0f);
 }
 
-void Dash_DrillBarSpan(float x, float y, float w, float h,
-                       float *rx, float *ry0, float *ry1)
-{
-    DcRulerSpan(x, y, w, h, rx, ry0, ry1);
-}
-
-float Dash_DrillBarPickDepth(float x, float y, float w, float h,
-                             float px, float py)
+float Dash_WellPickDepth(float x, float y, float w, float h, float px, float py)
 {
     float rx, ry0, ry1;
-    DcRulerSpan(x, y, w, h, &rx, &ry0, &ry1);
+    Dash_WellSpan(x, y, w, h, &rx, &ry0, &ry1);
     /* generous across, because the label is part of the target */
-    if (px < rx - 16.0f || px > x + w - 8.0f) return -1.0f;
+    if (px < rx - 16.0f || px > x + w) return -1.0f;
     if (py < ry0 - 6.0f || py > ry1 + 6.0f) return -1.0f;
     return Clampf01((py - ry0) / fmaxf(1.0f, ry1 - ry0)) * DRILL_TARGET_M;
 }
 
-void Dash_Confidence(float x, float y, float w, float h,
-                     float delineation, const char *tier, bool measured)
+void Dash_DrillWell(float x, float y, float w, float h,
+                    const DashDepth *depths, int depthCount,
+                    const DrillSim *sim, float planM, float dt)
 {
-    DcRRectFill(x, y, w, h, 8.0f, C_boxFill);
-    DcRRectStroke(x, y, w, h, 8.0f, C_boxEdge, 1.5f);
-    DcLabel("DELINEATION", x + 14.0f, y + 20.0f, 13.0f, C_depth, C2D_W500);
-
-    char pct[16];
-    snprintf(pct, sizeof(pct), "%d%%", (int)(delineation * 100.0f + 0.5f));
-    const float pw = c2d_measure(C2D_W700, 17.0f, pct);
-    c2d_text(C2D_W700, 17.0f, pct, x + w - 14.0f - pw, y + 20.0f,
-             measured ? C_accent : C_title, C2D_ALIGN_LEFT, C2D_BASELINE_ALPHABETIC);
-
-    const float bx = x + 14.0f, by = y + 30.0f, bw = w - 28.0f;
-    DcRRectFill(bx, by, bw, 10.0f, 4.0f, C_track);
-    /* the gate, marked on the bar: the last 5% is where isolate unlocks */
-    const float gx = bx + bw * DK_DELIN_GATE;
-    if (delineation > 0.01f)
-        DcRRectFill(bx, by, bw * Clampf01(delineation), 10.0f, 4.0f,
-                    measured ? C_accent : RGB(0x1c, 0x7f, 0x95));
-    c2d_rect(gx, by - 3.0f, 1.5f, 16.0f, measured ? C_accent : C_line);
-    DcRRectStroke(bx, by, bw, 10.0f, 4.0f, C_line, 1.0f);
-
-    DcLabel(tier, x + 14.0f, y + 60.0f, 14.0f,
-            measured ? C_accent : C_depth, C2D_W700);
-    DcLabel(measured ? "ISOLATE UNLOCKED -- tap a bed"
-                     : "isolate locked until MEASURED",
-            x + 14.0f + c2d_measure(C2D_W700, 14.0f, tier) + 12.0f, y + 60.0f,
-            13.0f, measured ? C_depth : RGB(0x3d, 0x4e, 0x5e), C2D_W500);
-}
-
-void Dash_DrillBar(float x, float y, float w, float h, const char *title,
-                   const DashDepth *depths, int depthCount,
-                   const DrillSim *sim, float dt)
-{
-    Dash_Panel(x, y, w, h, (Color){0, 0, 0, 0}, 12.0f, 26.0f);
-    Dash_Title(title, x + 38.0f, y + 40.0f, 25.0f, 40.0f);
-
-    float fx, fy, fw, fh;
-    Dash_DrillBarFace(x, y, w, h, &fx, &fy, &fw, &fh);
-    /* the gauges sit under the title, above the hole */
-    const float gaugeH = 44.0f, gy = y + 74.0f;   /* clear of the title's rule */
-    const DrillStratum *g = DrillSim_At(sim ? sim->depthM : 0.0f);
-    DcGauge(x + 30.0f, gy, (w - 76.0f) * 0.5f, "SPINDLE",
-            sim ? sim->rpm / DRILL_RPM_MAX : 0.0f, RGB(0x24, 0xdc, 0xf2),
-            g->bandLo / DRILL_RPM_MAX, g->bandHi / DRILL_RPM_MAX);
-    DcGauge(x + 30.0f + (w - 76.0f) * 0.5f + 16.0f, gy, (w - 76.0f) * 0.5f,
-            "BIT TEMP", sim ? sim->heat : 0.0f,
-            (sim && sim->heat > 0.75f) ? RGB(0xff, 0x5a, 0x28) : RGB(0xff, 0xc8, 0x4d),
-            0.0f, 0.0f);
-
-    fy += gaugeH; fh -= gaugeH;
-    DcRRectStroke(fx, fy, fw, fh, 8.0f, C_line, 1.5f);
+    DcRRectStroke(x, y, w, h, 8.0f, C_line, 1.5f);
     Vector2 clip[DC_PTS];
-    const int cn = DcRect(fx + 1.0f, fy + 1.0f, fw - 2.0f, fh - 2.0f, 7.0f, clip);
+    const int cn = DcRect(x + 1.0f, y + 1.0f, w - 2.0f, h - 2.0f, 7.0f, clip);
     c2d_save();
     c2d_clip_poly_begin(clip, cn, false);
-    DcRoughDrill(fx, fy, fw, fh, sim, dt);
+    DcRoughDrill(x, y, w, h, sim, dt);
     c2d_restore();
     /* the ruler's ends ARE the rig's surface and target, so pad 0 */
     float rx, ry0, ry1;
-    DcRulerSpan(x, y, w, h, &rx, &ry0, &ry1);
+    Dash_WellSpan(x, y, w, h, &rx, &ry0, &ry1);
     DcRuler(rx, ry0, ry1, depths, depthCount, 0.0f);
-    /* C6: the depth that has been asked for, marked on the control */
-    if (sim && sim->targetM >= 0.0f)
+    /* C6: the depth that has been asked for, marked on the control -- amber
+       while it is a plan, cyan once the bit has got there */
+    if (planM >= 0.0f)
     {
-        const float ty = ry0 + (ry1 - ry0) * Clampf01(sim->targetM / DRILL_TARGET_M);
-        const Color mark = (sim->depthM >= sim->targetM) ? C_accent : RGB(0xff, 0xc8, 0x4d);
+        const float ty = ry0 + (ry1 - ry0) * Clampf01(planM / DRILL_TARGET_M);
+        const Color mark = (sim && sim->depthM >= planM && planM > 0.0f) ? C_accent
+                                                                         : RGB(0xff, 0xc8, 0x4d);
         /* in the gap between the well and the ruler, not on the rock */
         DcLine(rx - 4.0f, ty, rx + 4.0f, ty, mark, 2.5f);
         const C2DCorner tri[3] = {{rx - 11.0f, ty - 5.0f, 0.0f},
@@ -1093,236 +991,195 @@ void Dash_DrillBar(float x, float y, float w, float h, const char *title,
 }
 
 /* ====================================================================== */
-/* the two stats blocks (dashboard.html 1348-1372, 1376-1390, 1577-1590)  */
+/* TELEMETRY                                                               */
 /* ====================================================================== */
 
-static const Color C_barOn  = RGB_K(0x24, 0xdc, 0xf2);
-static const Color C_barOff = RGB_K(0x0a, 0x22, 0x30);
-static const Color C_barEg  = RGB_K(0x15, 0x37, 0x47);
-static const Color C_bright = RGB_K(0xbc, 0xd2, 0xe6);
-static const Color C_label  = RGB_K(0xa3, 0xb8, 0xcc);
-static const Color C_dim    = RGB_K(0x5f, 0x7a, 0x96);
-static const Color C_btnEdge = RGB_K(0x24, 0x5a, 0x6c);
-static const Color C_btnText = RGB_K(0x4d, 0x9c, 0xb4);
-/* the drill's own severity ramp, keyed by the letters in its stat codes */
-static const Color C_sev_g  = RGB_K(0x3f, 0xe3, 0x6e);
-static const Color C_sev_y  = RGB_K(0xe9, 0xe3, 0x4b);
-static const Color C_sev_o  = RGB_K(0xff, 0xa4, 0x41);
+static const Color C_barOff = RGB_K(0x0f, 0x26, 0x33);
+static const Color C_barEg  = RGB_K(0x17, 0x32, 0x44);
+/* the drill's own severity ramp: green to half, then yellow, orange, red */
+static const Color C_sev_g  = RGB_K(0x4f, 0xd9, 0x7a);
+static const Color C_sev_y  = RGB_K(0xff, 0xd8, 0x4d);
+static const Color C_sev_o  = RGB_K(0xff, 0x9a, 0x3d);
 static const Color C_sev_r  = RGB_K(0xff, 0x5a, 0x5a);
 
-static Color DcSeverity(char code)
+/* A3's palette for the controls: the canvas's own tokens */
+static const Color A_edge   = RGB_K(0x17, 0x32, 0x44);
+static const Color A_edge2  = RGB_K(0x1f, 0x4a, 0x60);
+static const Color A_plate  = RGB_K(0x07, 0x14, 0x20);
+static const Color A_bright = RGB_K(0xe6, 0xf7, 0xff);
+static const Color A_label  = RGB_K(0xa9, 0xc3, 0xd3);
+static const Color A_dim    = RGB_K(0x7d, 0x9b, 0xb0);
+static const Color A_soft   = RGB_K(0x8f, 0xd6, 0xff);
+static const Color A_amber  = RGB_K(0xff, 0xc8, 0x4d);
+
+static Color DcSeverity(float f)
 {
-    switch (code)
-    {
-        case 'g': return C_sev_g;
-        case 'y': return C_sev_y;
-        case 'o': return C_sev_o;
-        case 'r': return C_sev_r;
-        default:  return C_barOff;
-    }
+    return f < 0.5f ? C_sev_g : (f < 0.72f ? C_sev_y : (f < 0.88f ? C_sev_o : C_sev_r));
 }
 
-/* segBar (1348): n cells, each filled or empty, with a highlight strip along
- * the top of a filled one. `fills[i].a == 0` means empty. */
-static float DcSegBar(float x, float y, int n, const Color *fills,
-                      float cw, float ch, float gap)
+void Dash_Telemetry(float x, float y, float w, const DrillSim *sim, bool live)
 {
-    for (int i = 0; i < n; i++)
-    {
-        const float sx = x + (float)i * (cw + gap);
-        const bool on = fills[i].a != 0;
-        DcRRectFill(sx, y, cw, ch, 2.0f, on ? fills[i] : C_barOff);
-        DcRRectStroke(sx, y, cw, ch, 2.0f,
-                      on ? RGBA(0, 0, 0, 0.35f) : C_barEg, 1.0f);
-        if (on) c2d_rect(sx + 2.0f, y + 2.0f, cw - 4.0f, 2.0f, RGBA(255, 255, 255, 0.28f));
-    }
-    return (float)n * (cw + gap) - gap;
-}
+    c2d_text_tracked(C2D_W600, 13.0f, "TELEMETRY", x, y + 12.0f, A_dim,
+                     C2D_ALIGN_LEFT, C2D_BASELINE_ALPHABETIC, 2.2f);
 
-static void DcFillN(Color *out, int n, int on, Color c)
-{
-    for (int i = 0; i < n; i++) out[i] = (i < on) ? c : (Color){0, 0, 0, 0};
-}
-
-/* ---- glyphs (1360) --------------------------------------------------- */
-
-static void GlyBolt(float x, float y, float s, Color c)
-{
-    const Vector2 p[6] = {
-        {x + s * 0.55f, y - s}, {x - s * 0.35f, y + s * 0.15f}, {x + s * 0.1f, y + s * 0.15f},
-        {x - s * 0.5f, y + s}, {x + s * 0.45f, y - s * 0.15f}, {x, y - s * 0.15f}};
-    c2d_fill_poly(p, 6, c);
-}
-
-static void GlyClock(float x, float y, float s, Color c)
-{
-    Vector2 ring[25];
-    for (int i = 0; i <= 24; i++)
-    {
-        const float a = (float)(i % 24) / 24.0f * 2.0f * PI;
-        ring[i] = (Vector2){x + cosf(a) * s * 0.9f, y + sinf(a) * s * 0.9f};
-    }
-    c2d_polyline(ring, 25, c, s * 0.28f);
-    const Vector2 hands[3] = {{x, y - s * 0.55f}, {x, y}, {x + s * 0.45f, y + s * 0.2f}};
-    c2d_polyline(hands, 3, c, s * 0.28f);
-}
-
-static void GlyCrew(float x, float y, float s, Color c)
-{
-    const float d[3][3] = {{-0.65f, 0.1f, 0.32f}, {0.0f, -0.15f, 0.38f}, {0.65f, 0.1f, 0.32f}};
-    for (int i = 0; i < 3; i++)
-        c2d_disc((Vector2){x + d[i][0] * s, y + d[i][1] * s}, d[i][2] * s, c);
-    DcRRectFill(x - s, y + s * 0.45f, s * 2.0f, s * 0.55f, s * 0.2f, c);
-}
-
-static void GlyRotary(float x, float y, float s, Color c)
-{
-    Vector2 ring[21];
-    for (int i = 0; i <= 20; i++)
-    {
-        const float a = (float)(i % 20) / 20.0f * 2.0f * PI;
-        ring[i] = (Vector2){x + cosf(a) * s * 0.75f, y + sinf(a) * s * 0.75f};
-    }
-    c2d_polyline(ring, 21, c, s * 0.25f);
-    c2d_disc((Vector2){x, y}, s * 0.28f, c);
-    for (int k = 0; k < 4; k++)
-    {
-        const float a = (float)k * PI * 0.5f;
-        const Vector2 t[2] = {{x + cosf(a) * s * 0.95f, y + sinf(a) * s * 0.95f},
-                              {x + cosf(a) * s * 1.2f,  y + sinf(a) * s * 1.2f}};
-        c2d_polyline(t, 2, c, s * 0.25f);
-    }
-}
-
-static void GlyLock(float x, float y, float s, Color c)
-{
-    Vector2 sh[10];
-    for (int i = 0; i < 10; i++)
-    {
-        const float a = PI - (float)i / 9.0f * PI;
-        sh[i] = (Vector2){x + cosf(a) * s * 0.45f, y - s * 0.25f + sinf(a) * s * 0.45f};
-    }
-    c2d_polyline(sh, 10, c, s * 0.25f);
-    DcRRectFill(x - s * 0.75f, y - s * 0.2f, s * 1.5f, s * 1.1f, s * 0.15f, c);
-}
-
-static void GlyThermo(float x, float y, float s, Color c)
-{
-    const Vector2 stem[2] = {{x, y - s * 0.8f}, {x, y + s * 0.3f}};
-    c2d_polyline(stem, 2, c, s * 0.5f);
-    c2d_disc((Vector2){x, y + s * 0.55f}, s * 0.5f, c);
-    const Vector2 t1[2] = {{x + s * 0.55f, y - s * 0.6f}, {x + s * 0.9f, y - s * 0.6f}};
-    const Vector2 t2[2] = {{x + s * 0.55f, y - s * 0.2f}, {x + s * 0.9f, y - s * 0.2f}};
-    c2d_polyline(t1, 2, c, s * 0.18f);
-    c2d_polyline(t2, 2, c, s * 0.18f);
-}
-
-static void GlyBit(float x, float y, float s, Color c)
-{
-    c2d_rect(x - s * 0.35f, y - s, s * 0.7f, s * 0.55f, c);
-    c2d_rect(x - s * 0.2f, y - s * 0.45f, s * 0.4f, s * 0.5f, c);
-    const Vector2 tip[3] = {{x - s * 0.45f, y + s * 0.05f}, {x + s * 0.45f, y + s * 0.05f}, {x, y + s}};
-    c2d_fill_poly(tip, 3, c);
-}
-
-static void GlyWave(float x, float y, float s, Color c)
-{
-    const float d[8][2] = {{-1.0f, 0.0f}, {-0.6f, 0.0f}, {-0.4f, -0.5f}, {-0.15f, 0.9f},
-                           {0.1f, -0.9f}, {0.35f, 0.5f}, {0.55f, 0.0f}, {1.0f, 0.0f}};
-    Vector2 p[8];
-    for (int i = 0; i < 8; i++) p[i] = (Vector2){x + d[i][0] * s, y + d[i][1] * s};
-    c2d_polyline(p, 8, c, s * 0.22f);
-}
-
-/* ---- TOOL STATS (1376) ----------------------------------------------- */
-
-/* THE TWO STATS PANELS SHARE ONE GRID: the title on the same baseline with
- * the same rule under it, the first row at the same height, glyphs and
- * labels on the same verticals. They sit side by side under their
- * instruments and read as a pair. */
-#define DC_STATS_TITLE_Y 28.0f
-#define DC_STATS_ROW0    60.0f
-
-void Dash_ToolStats(float x, float y, float w, float h,
-                    const char *name, const char *type,
-                    int power, int time, int crew)
-{
-    (void)h;
-    const float tw = Dash_Title("TOOL STATS", x + 18.0f, y + DC_STATS_TITLE_Y, 15.0f, 26.0f);
-    DcLabel("\xe2\x80\x94", x + 18.0f + tw + 14.0f, y + DC_STATS_TITLE_Y, 13.0f, C_dim, C2D_W500);
-
-    char what[48];
-    if (name && name[0]) snprintf(what, sizeof(what), "%s (%s)", name, type ? type : "");
-    else                 snprintf(what, sizeof(what), "NO TOOL");
-    DcLabel(what, x + 18.0f + tw + 30.0f, y + DC_STATS_TITLE_Y, 13.0f,
-            (name && name[0]) ? C_label : C_dim, C2D_W500);
-
-    const int rows[3] = {power, time, crew};
-    const char *names[3] = {"Power", "Time", "Crew"};
-    Color cells[8];
-    for (int i = 0; i < 3; i++)
-    {
-        const float ry = y + DC_STATS_ROW0 + (float)i * 30.0f;
-        if (i == 0) GlyBolt (x + 30.0f, ry, 8.0f, C_accent);
-        if (i == 1) GlyClock(x + 30.0f, ry, 8.0f, C_accent);
-        if (i == 2) GlyCrew (x + 30.0f, ry, 8.0f, C_accent);
-        DcLabel(names[i], x + 50.0f, ry + 5.0f, 13.0f, C_label, C2D_W500);
-        DcFillN(cells, 8, rows[i], C_barOn);
-        DcSegBar(x + 112.0f, ry - 7.0f, 8, cells, 13.0f, 13.0f, 3.0f);
-    }
-}
-
-/* ---- DRILL STATS (1577) ----------------------------------------------- */
-
-void Dash_DrillStats(float x, float y, float w, float h,
-                     const struct DrillSim *sim, const char *status)
-{
-    Dash_Title("DRILL STATS", x + 18.0f, y + DC_STATS_TITLE_Y, 15.0f, 26.0f);
-
-    /* THE STATUS IS A PILL IN THE TITLE ROW. As a button at the foot it left
-     * the five rows 20 apart with the last one 3 units off its top edge. */
-    {
-        const char *st = status ? status : "IDLE";
-        const float tw = c2d_measure(C2D_W700, 13.0f, st) * 0.9f;
-        const float pw = tw + 22.0f, ph = 22.0f;
-        const float px = x + w - 18.0f - pw, py = y + DC_STATS_TITLE_Y - 16.0f;
-        DcRRectFill(px, py, pw, ph, 6.0f, RGBA(20, 60, 80, 0.15f));
-        DcRRectStroke(px, py, pw, ph, 6.0f, C_btnEdge, 1.5f);
-        DcCondensed(C2D_W700, 13.0f, 0.9f, st, px + 11.0f, py + 15.5f, C_btnText);
-    }
-
-    /* The reference's five rows are static strings of severity letters. Ours
-     * read the simulation, so the ramp is computed from the value: the bars
-     * move while the bit turns, which is the whole reason the block is here. */
     /* One reading, shared with the dig profile (DrillSim_Read), so what the
-     * panel shows and what the hole records are the same numbers. */
-    const DrillReadout r = sim ? DrillSim_Read(sim) : (DrillReadout){0};
+     * rows show and what the hole records are the same numbers. */
+    const DrillReadout r = (sim && live) ? DrillSim_Read(sim) : (DrillReadout){0};
     const float vals[5]  = {r.rpm, r.load, r.heat, r.wear, r.vib};
-    const char *names[5] = {"Rotary Speed", "Load", "Temperature", "Bit Wear", "Vibration"};
-
-    Color cells[8];
+    const char *names[5] = {"Rotary speed", "Load", "Temperature", "Bit wear", "Vibration"};
+    const float cw = 13.0f, ch = 11.0f, gap = 4.0f;
+    const float segX = x + 122.0f;
     for (int i = 0; i < 5; i++)
     {
-        const float ry = y + DC_STATS_ROW0 + (float)i * 21.0f;
-        switch (i)
-        {
-            case 0: GlyRotary(x + 30.0f, ry, 7.0f, C_bright); break;
-            case 1: GlyLock  (x + 30.0f, ry, 7.0f, C_bright); break;
-            case 2: GlyThermo(x + 30.0f, ry, 7.0f, C_bright); break;
-            case 3: GlyBit   (x + 30.0f, ry, 7.0f, C_bright); break;
-            default: GlyWave (x + 30.0f, ry, 7.0f, C_bright); break;
-        }
-        DcLabel(names[i], x + 50.0f, ry + 4.5f, 13.0f, C_label, C2D_W500);
-
-        const int on = (int)(Clampf01(vals[i]) * 8.0f + 0.5f);
+        const float ry = y + 34.0f + (float)i * 21.0f;
+        DcLabel(names[i], x, ry + 5.0f, 14.0f, A_label, C2D_W500);
+        const int on = live ? (int)(Clampf01(vals[i]) * 8.0f + 0.5f) : 0;
         for (int k = 0; k < 8; k++)
         {
-            if (k >= on) { cells[k] = (Color){0, 0, 0, 0}; continue; }
-            /* green up to half, then yellow, orange, red -- the ramp the
-               reference spells out letter by letter, as a function. */
-            const float f = (float)k / 7.0f;
-            cells[k] = DcSeverity(f < 0.5f ? 'g' : (f < 0.72f ? 'y' : (f < 0.88f ? 'o' : 'r')));
+            const float sx = segX + (float)k * (cw + gap);
+            const Color c = DcSeverity((float)k / 7.0f);
+            DcRRectFill(sx, ry - 5.5f, cw, ch, 2.0f, k < on ? c : C_barOff);
+            DcRRectStroke(sx, ry - 5.5f, cw, ch, 2.0f, k < on ? c : C_barEg, 1.0f);
         }
-        DcSegBar(x + 156.0f, ry - 5.0f, 8, cells, 10.0f, 10.0f, 2.0f);   /* clear of "Rotary Speed" at 13 */
+        if (!live)
+            c2d_text(C2D_W500, 14.0f, "\xe2\x80\x94", x + w, ry + 5.0f, A_dim,
+                     C2D_ALIGN_RIGHT, C2D_BASELINE_ALPHABETIC);
     }
+}
+
+/* ====================================================================== */
+/* the A3 controls                                                         */
+/* ====================================================================== */
+
+void Dash_Tabs(float x, float y, float w, float h, const char *a, const char *b,
+               int pressed, int hot)
+{
+    DcRRectFill(x, y, w, h, 8.0f, RGB(0x07, 0x11, 0x19));
+    DcRRectStroke(x, y, w, h, 8.0f, RGB(0x15, 0x30, 0x3f), 1.2f);
+    const float pad = 3.5f, gap = 2.0f;
+    const float bw = (w - pad * 2.0f - gap) * 0.5f, bh = h - pad * 2.0f;
+    for (int i = 0; i < 2; i++)
+    {
+        const float bx = x + pad + (float)i * (bw + gap), by = y + pad;
+        const bool on = i == pressed;
+        if (on)
+            DcRRectFill(bx, by, bw, bh, 6.0f, RGB(0x0d, 0x2a, 0x39));
+        else if (i == hot)
+            DcRRectFill(bx, by, bw, bh, 6.0f, RGBA(0x0d, 0x2a, 0x39, 0.5f));
+        c2d_text_tracked(C2D_W600, 13.0f, i == 0 ? a : b, bx + bw * 0.5f, by + bh * 0.5f,
+                         on ? A_bright : RGB(0x9a, 0xb6, 0xc8),
+                         C2D_ALIGN_CENTER, C2D_BASELINE_MIDDLE, 2.0f);
+    }
+}
+
+void Dash_Button(float x, float y, float w, float h, const char *label, float size,
+                 DashBtnLook look, bool hot, float kick)
+{
+    Vector2 v[DC_PTS];
+    const int n = DcRect(x, y, w, h, 9.0f, v);
+    Color ink;
+    switch (look)
+    {
+        case DASH_BTN_GO:
+        {
+            const Color fill = hot ? RGB(0xff, 0xd6, 0x75) : A_amber;
+            c2d_fill_poly(v, n, fill);
+            ink = RGB(0x1a, 0x12, 0x04);
+            break;
+        }
+        case DASH_BTN_DRIVE:
+        {
+            /* each tap lights it for a moment: the loop is a rhythm, and the
+               button shows the beat landing */
+            const float k = Clampf01(kick);
+            c2d_fill_poly(v, n, (Color){(unsigned char)(0x0b + (0x1b - 0x0b) * k),
+                                        (unsigned char)(0x25 + (0x5a - 0x25) * k),
+                                        (unsigned char)(0x33 + (0x6e - 0x33) * k), 255});
+            v[n] = v[0];
+            c2d_polyline(v, n + 1, C_accent, hot ? 2.2f : 1.6f);
+            ink = A_bright;
+            break;
+        }
+        case DASH_BTN_PLAIN:
+            if (hot) c2d_fill_poly(v, n, RGB(0x0c, 0x2a, 0x39));
+            v[n] = v[0];
+            c2d_polyline(v, n + 1, A_edge2, 1.4f);
+            ink = A_soft;
+            break;
+        default:   /* DASH_BTN_WAIT */
+            v[n] = v[0];
+            c2d_dashed_polyline(v, n + 1, 6.0f, 4.0f, RGB(0x2a, 0x41, 0x52), 1.4f);
+            ink = A_dim;
+            break;
+    }
+    c2d_text_tracked(C2D_W700, size, label, x + w * 0.5f, y + h * 0.5f, ink,
+                     C2D_ALIGN_CENTER, C2D_BASELINE_MIDDLE, size * 0.12f);
+}
+
+float Dash_Chip(float x, float y, const char *word, Color ink, Color fill)
+{
+    const float tw = c2d_measure(C2D_W600, 12.0f, word);
+    const float w = tw + 16.0f, h = 22.0f;
+    DcRRectFill(x, y, w, h, 4.0f, fill);
+    c2d_text(C2D_W600, 12.0f, word, x + 8.0f, y + h * 0.5f, ink,
+             C2D_ALIGN_LEFT, C2D_BASELINE_MIDDLE);
+    return w;
+}
+
+void Dash_DelinButton(float x, float y, float w, float h, float delineation,
+                      const char *tier, bool measured, bool pressed, bool hot)
+{
+    DcRRectFill(x, y, w, h, 12.0f, pressed ? RGB(0x0b, 0x25, 0x33)
+                                           : (hot ? RGB(0x09, 0x1c, 0x2a) : A_plate));
+    DcRRectStroke(x, y, w, h, 12.0f, pressed ? C_accent : (hot ? A_edge2 : A_edge),
+                  pressed ? 1.6f : 1.2f);
+
+    const float lx = x + 17.0f;
+    c2d_text_tracked(C2D_W600, 12.0f, "DELINEATION", lx, y + 26.0f, A_dim,
+                     C2D_ALIGN_LEFT, C2D_BASELINE_ALPHABETIC, 2.2f);
+    char pct[16];
+    snprintf(pct, sizeof(pct), "%d%%", (int)(delineation * 100.0f + 0.5f));
+    c2d_text(C2D_W700, 36.0f, pct, lx, y + 66.0f, A_bright, C2D_ALIGN_LEFT, C2D_BASELINE_ALPHABETIC);
+    const float pw = c2d_measure(C2D_W700, 36.0f, pct);
+    c2d_text_tracked(C2D_W600, 13.0f, tier ? tier : "", lx + pw + 12.0f, y + 66.0f,
+                     measured ? C_accent : A_soft, C2D_ALIGN_LEFT, C2D_BASELINE_ALPHABETIC, 1.6f);
+
+    /* the bar, with the gate marked on it: the last 5% is where isolate
+       unlocks */
+    const float bx = lx, by = y + 80.0f, bw = 264.0f, bh = 7.0f;
+    DcRRectFill(bx, by, bw, bh, 3.5f, RGB(0x10, 0x28, 0x3a));
+    if (delineation > 0.005f)
+        DcRRectFill(bx, by, fmaxf(bh, bw * Clampf01(delineation)), bh, 3.5f, C_accent);
+    c2d_rect(bx + bw * DK_DELIN_GATE - 1.2f, by - 5.0f, 2.4f, bh + 10.0f, A_soft);
+
+    DcLabel(measured ? "isolate unlocked -- tap a bed" : "isolate unlocks at 95%",
+            lx, y + 110.0f, 12.0f, measured ? A_soft : A_dim, C2D_W500);
+
+    /* the map glyph: a gridded square, and the word */
+    const float gx = x + w - 46.0f, gy = y + 22.0f, gs = 26.0f;
+    DcRRectStroke(gx, gy, gs, gs, 2.5f, C_accent, 1.6f);
+    for (int k = 1; k <= 2; k++)
+    {
+        const float o = gs * (float)k / 3.0f;
+        DcLine(gx + o, gy, gx + o, gy + gs, C_accent, 1.4f);
+        DcLine(gx, gy + o, gx + gs, gy + o, C_accent, 1.4f);
+    }
+    c2d_text_tracked(C2D_W600, 11.0f, "MAP", gx + gs * 0.5f, gy + gs + 16.0f, C_accent,
+                     C2D_ALIGN_CENTER, C2D_BASELINE_ALPHABETIC, 1.6f);
+}
+
+void Dash_Pill(float right, float y, float h, const char *text, Color ink,
+               Color edge, Color fill, bool ring)
+{
+    const float size = 14.0f;
+    const float tw = c2d_measure(C2D_W600, size, text) + (float)strlen(text) * 1.4f;
+    const float w = tw + 50.0f;
+    const float x = right - w;
+    DcRRectFill(x, y, w, h, h * 0.5f, fill);
+    DcRRectStroke(x, y, w, h, h * 0.5f, edge, 1.2f);
+    const Vector2 dot = {x + 22.0f, y + h * 0.5f};
+    if (ring) c2d_ring(dot, 2.6f, 4.9f, ink);
+    else      c2d_disc(dot, 4.9f, ink);
+    c2d_text_tracked(C2D_W600, size, text, x + 36.0f, y + h * 0.5f, ink,
+                     C2D_ALIGN_LEFT, C2D_BASELINE_MIDDLE, 1.4f);
 }
