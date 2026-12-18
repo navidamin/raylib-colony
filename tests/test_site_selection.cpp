@@ -251,3 +251,70 @@ TEST_CASE("Region card hit rows follow the shared layout", "[site-selection]")
     Vector2 off = { (float)(px + pw + 10), (float)(py + 60) };
     REQUIRE(SurveyRegionCardHintAt(off, px, py, pw) == nullptr);
 }
+
+TEST_CASE("Zooming the district holds the ground under the pointer, and the view still",
+          "[site-selection]")
+{
+    // Playtest 2026-12-18: one notch in, the camera leaned onto the cursor
+    // until it WAS the cursor, so every move of the mouse slid the view --
+    // which moved the cursor further -- until the view ran off its ground.
+    SetOrbitalCamera(OrbitalCamera{});
+    SiteSelectionController c;
+    SurveyInput click = Centre();
+    click.click = true;
+    SettleThen(c, click, nullptr);
+    REQUIRE(c.Level() == 1);
+    const double span = c.Cursor()->windowSpanKm;
+
+    auto groundUnder = [&](Vector2 p, double* x, double* y) {
+        SurveyScreenToOffsetKm(c.Viewport(), span, p.x, p.y, x, y);
+    };
+    auto frame = [&](Vector2 p, float wheel) {
+        SurveyInput in;
+        in.pointer = p;
+        in.wheel = wheel;
+        in.instant = true;
+        c.Update(in, W, H, nullptr, nullptr);
+        c.Commit();
+    };
+
+    // One notch in, about a pointer off the centre: the ground under it
+    // stays under it.
+    Vector2 p = { W * 0.6f, H * 0.4f };
+    frame(p, 0.0f);
+    frame(p, 0.0f);
+    double x0 = 0.0, y0 = 0.0;
+    groundUnder(p, &x0, &y0);
+    frame(p, 1.0f);
+    REQUIRE(c.ZoomK() > 1.0f);
+    double x1 = 0.0, y1 = 0.0;
+    groundUnder(p, &x1, &y1);
+    REQUIRE_THAT(x1, WithinAbs(x0, 0.01));
+    REQUIRE_THAT(y1, WithinAbs(y0, 0.01));
+
+    // Then the mouse moves -- to the far corner, for a second -- and the
+    // view does not.
+    SurveyViewport held = c.Viewport();
+    for (int i = 0; i < 60; i++) frame(Vector2{ W - 1.0f, 1.0f }, 0.0f);
+    REQUIRE_THAT(c.Viewport().x, WithinAbs(held.x, 1e-3));
+    REQUIRE_THAT(c.Viewport().y, WithinAbs(held.y, 1e-3));
+    // The cursor goes where the pointer is, on what is on screen.
+    double vx = 0.0, vy = 0.0;
+    groundUnder(Vector2{ W - 1.0f, 1.0f }, &vx, &vy);
+    const SurveyCursor* cur = c.Cursor();
+    REQUIRE(std::fabs(cur->offsetXKm - vx) <= cur->footprintKm);
+    REQUIRE(std::fabs(cur->offsetYKm - vy) <= cur->footprintKm);
+
+    // Zoomed about the very corner, the view stops at the edge of the
+    // ground built for it: the window, span x span on this square screen.
+    for (int i = 0; i < 4; i++) frame(Vector2{ W - 1.0f, 1.0f }, -1.0f);
+    REQUIRE(c.ZoomK() == 1.0f);
+    for (int i = 0; i < 4; i++) frame(Vector2{ W - 1.0f, 1.0f }, 1.0f);
+    double left = 0.0, top = 0.0, right = 0.0, bottom = 0.0;
+    groundUnder(Vector2{ 0.0f, 0.0f }, &left, &top);
+    groundUnder(Vector2{ (float)W, (float)H }, &right, &bottom);
+    REQUIRE(right <= span * 0.5 + 0.01);
+    REQUIRE(top <= span * 0.5 + 0.01);
+    REQUIRE(left >= -span * 0.5 - 0.01);
+    REQUIRE(bottom >= -span * 0.5 - 0.01);
+}

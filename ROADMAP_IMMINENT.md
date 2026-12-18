@@ -120,7 +120,11 @@ phase numbers (not the project's):
   against the mosaic in CI; zooming out at the district stayed blurred (the
   wider window wanted 100 relief tiles from a cache of 96 and reloaded for
   ever) -- it now reads a half-resolution level, and the district's own
-  window covers the middle while it loads.
+  window covers the middle while it loads; zoomed in one notch, the view
+  followed the mouse (the camera leaned onto the cursor until it was the
+  cursor) and ran off its ground into black -- the wheel now zooms about
+  the pointer like a map, the view holds still, the cursor reaches what is
+  on screen, and a dive starts from the view as it is.
 - Open: relief holes (a missing DTM) read as smooth rectangles -- the
   builder should record coverage so the surface synthesizes the missing
   band there; the relief tiles' JPEG blocks; the synthetic layer is still

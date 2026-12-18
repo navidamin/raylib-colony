@@ -44,17 +44,6 @@ SurveyViewport LadderViewportZoomed(int screenW, int screenH, float zoomK,
     return v;
 }
 
-// How far the camera has travelled toward the cursor at a given zoom.
-// Driving the centre from the zoom rather than a clock keeps the approach
-// straight: 0 at zoomK = 1, 1 at zoomK = ratio.
-float ZoomApproach(float zoomK, float ratio)
-{
-    if (ratio <= 1.0f || zoomK <= 1.0f) return 0.0f;
-    float e = std::log(zoomK) / std::log(ratio);
-    if (e > 1.0f) e = 1.0f;
-    return 1.0f - (1.0f - e) / zoomK;
-}
-
 float FlightSeconds(double zoomRatio)
 {
     float octaves = std::log2((float)std::max(1.001, zoomRatio));
@@ -164,13 +153,45 @@ void SiteSelectionController::Update(const SurveyInput& in, int screenW, int scr
     float wheel = zoomable ? in.wheel : 0.0f;
     if (wheel != 0.0f && zoomMax > zoomMin)
     {
+        float before = zoomK;
         zoomK = std::clamp(zoomK * std::pow((float)SURVEY_ZOOM_NOTCH, wheel),
                            zoomMin, zoomMax);
-        leanHeld = false;           // a zoom leans onto the cursor again
+        if (zoomK != before)
+        {
+            // About the pointer, as a map zooms: the ground under it stays
+            // under it, and the camera then holds still. It used to lean
+            // onto the cursor instead, which at the zoom limit meant the
+            // camera WAS the cursor: every move of the mouse slid the view,
+            // which moved the cursor further, until the view ran off its
+            // ground into black (playtest 2026-12-18).
+            double span = ladder[level].windowSpanKm;
+            double pxBefore = (double)screenH * before / span;
+            double pxAfter = (double)screenH * zoomK / span;
+            double sx = in.pointer.x - screenW * 0.5, sy = in.pointer.y - screenH * 0.5;
+            double gx = sx / pxBefore + camXKm + panXKm;
+            double gy = -sy / pxBefore + camYKm + panYKm;
+            camXKm = gx - sx / pxAfter - panXKm;
+            camYKm = gy + sy / pxAfter - panYKm;
+        }
     }
     // The caller can withdraw zoom-out between frames (its wider ground is
     // rebuilt or dropped); the view then comes back to the window at once.
     if (zoomK < zoomMin) zoomK = zoomMin;
+    // The camera never shows past the ground built for it: the window's
+    // picture (square, as wide as the screen's ground) or, zoomed out,
+    // the wider one SurveyDrawGround draws instead.
+    if (level > 0)
+    {
+        double span = ladder[level].windowSpanKm;
+        double aspect = std::max(1.0, (double)in.groundAspect);
+        double texKm = span * aspect;
+        double outMin = SurveyZoomMin(level);
+        if (zoomK < 1.0f - 1e-4f && outMin > 0.0 && outMin < 1.0) texKm /= outMin;
+        double limX = std::max(0.0, 0.5 * (texKm - span * aspect / zoomK));
+        double limY = std::max(0.0, 0.5 * (texKm - span / zoomK));
+        camXKm = std::clamp(camXKm, -limX, limX);
+        camYKm = std::clamp(camYKm, -limY, limY);
+    }
 
     // ---------- dragging the ground ----------
     //
@@ -226,7 +247,8 @@ void SiteSelectionController::Update(const SurveyInput& in, int screenW, int scr
     // the ground gets wider than the window; so does a drag. This frame's
     // viewport uses last frame's camera: one frame of lag, invisible at
     // 60 Hz.
-    if (level > 0 && (std::fabs(zoomK - 1.0f) > 1e-4f || panning))
+    if (level > 0 && (std::fabs(zoomK - 1.0f) > 1e-4f || panning
+                      || camXKm != 0.0 || camYKm != 0.0))
     {
         viewport = LadderViewportZoomed(screenW, screenH, zoomK,
                                         camXKm + panXKm, camYKm + panYKm,
@@ -279,24 +301,12 @@ void SiteSelectionController::Update(const SurveyInput& in, int screenW, int scr
         // however far the view has zoomed out.
         c->reachAcrossKm = c->windowSpanKm * (double)in.groundAspect / zoomK;
         c->reachDownKm = c->windowSpanKm / zoomK;
+        c->reachCentreXKm = camXKm;
+        c->reachCentreYKm = camYKm;
         // During a drag the cursor rides the ground like a pin on a map,
         // and the camera holds still under the hand; the pointer takes the
         // cursor back on release.
-        if (!panning)
-        {
-            SurveyCursorTrack(c, viewport, in.pointer.x, in.pointer.y);
-
-            // Lean the camera onto the cursor as the zoom deepens,
-            // reaching it at this rung's own limit -- unless a drag has
-            // just put the view where the player wants it, in which case
-            // it holds until the next zoom.
-            if (!leanHeld)
-            {
-                float approach = ZoomApproach(zoomK, zoomMax);
-                camXKm = c->offsetXKm * approach;
-                camYKm = c->offsetYKm * approach;
-            }
-        }
+        if (!panning) SurveyCursorTrack(c, viewport, in.pointer.x, in.pointer.y);
         SurveyCursorLatLon(*c, &hoverLat, &hoverLon);
         onGround = true;
     }
@@ -458,11 +468,9 @@ void SiteSelectionController::PullGlobeOut()
 
 void SiteSelectionController::MoveWindowByPan(const LolaDem* dem)
 {
-    // The window moves to what is on screen: the zoom's lean and the drag
-    // both, so the view does not move at the release and the ground is
-    // rebuilt centred on it. The lean then holds at zero until the next
-    // zoom; recomputed at once from the cursor, it would slide the view
-    // away from where the drag left it.
+    // The window moves to what is on screen: the zoom's camera and the
+    // drag both, so the view does not move at the release and the ground
+    // is rebuilt centred on it.
     double moveXKm = camXKm + panXKm;
     double moveYKm = camYKm + panYKm;
     SurveyCursor* c = CursorMut();
@@ -471,7 +479,7 @@ void SiteSelectionController::MoveWindowByPan(const LolaDem* dem)
     there.offsetYKm = moveYKm;
     double lat = 0.0, lon = 0.0;
     SurveyCursorLatLon(there, &lat, &lon);
-    // The drag stops at the polar cap; the lean it carries must not push
+    // The drag stops at the polar cap; the camera it carries must not push
     // the window over.
     lat = std::clamp(lat, -SITE_POLAR_FRAME_LAT_DEG, SITE_POLAR_FRAME_LAT_DEG);
     c->windowLatDeg = lat;
@@ -482,7 +490,6 @@ void SiteSelectionController::MoveWindowByPan(const LolaDem* dem)
     c->offsetYKm -= moveYKm;
     camXKm = 0.0;
     camYKm = 0.0;
-    leanHeld = true;
     // Different ground, different numbers: the card re-labels (master
     // design SS2, "The player may pan at any level").
     region = IdentifyRegion(dem, lat, lon);
@@ -505,7 +512,6 @@ void SiteSelectionController::ArriveAtRung()
     panning = false;
     panXKm = 0.0;
     panYKm = 0.0;
-    leanHeld = false;
     rungChanged = true;
 }
 
@@ -550,9 +556,14 @@ void SiteSelectionController::BeginDescentZoom(double targetXKm, double targetYK
     flight.ratio = (float)(fromSpanKm / toSpanKm);
     flight.targetXKm = targetXKm;
     flight.targetYKm = targetYKm;
-    flight.zoomK = 1.0f;
-    flight.camXKm = 0.0;
-    flight.camYKm = 0.0;
+    // From the view as it is, zoomed and moved, not from the rung's own
+    // framing: the dive must not jump before it starts.
+    flight.fromZoomK = zoomK;
+    flight.fromCamXKm = camXKm;
+    flight.fromCamYKm = camYKm;
+    flight.zoomK = zoomK;
+    flight.camXKm = camXKm;
+    flight.camYKm = camYKm;
 
     if (pendingInstant)
     {
@@ -568,7 +579,7 @@ void SiteSelectionController::BeginDescentZoom(double targetXKm, double targetYK
         return;
     }
     flight.t = 0.0f;
-    flight.seconds = FlightSeconds(flight.ratio);
+    flight.seconds = FlightSeconds(flight.ratio / flight.fromZoomK);
     flight.active = true;
 }
 
@@ -603,11 +614,12 @@ void SiteSelectionController::AdvanceFlight(float dt)
         // spends most of its time already deep and reads as a lurch. The
         // camera centre follows the zoom, not the clock, so the
         // destination's screen offset falls straight to zero.
-        float zoom = std::pow(flight.ratio, e);
-        float k = 1.0f - (1.0f - e) / zoom;
+        float z0 = flight.fromZoomK;
+        float zoom = z0 * std::pow(flight.ratio / z0, e);
+        double keep = (1.0 - e) * z0 / zoom;   // of the target's starting screen offset
         flight.zoomK = zoom;
-        flight.camXKm = flight.targetXKm * k;
-        flight.camYKm = flight.targetYKm * k;
+        flight.camXKm = flight.targetXKm - (flight.targetXKm - flight.fromCamXKm) * keep;
+        flight.camYKm = flight.targetYKm - (flight.targetYKm - flight.fromCamYKm) * keep;
     }
 
     if (flight.t >= 1.0f) flight.active = false;

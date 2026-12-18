@@ -110,7 +110,7 @@ public:
     double PanXKm() const { return panXKm; }
     double PanYKm() const { return panYKm; }
     // Where the middle of the screen is on the moon: the window centre,
-    // moved by the zoom's lean and the drag.
+    // moved by the zoom and the drag.
     void ViewCentreLatLon(double* latDeg, double* lonDeg) const;
 
     // ---- zoom within the rung -----------------------------------------
@@ -169,6 +169,8 @@ private:
         double targetXKm = 0.0, targetYKm = 0.0;
         float zoomK = 1.0f;
         double camXKm = 0.0, camYKm = 0.0;
+        float fromZoomK = 1.0f;             // the view the dive leaves
+        double fromCamXKm = 0.0, fromCamYKm = 0.0;
     };
 
     enum class Pending { NONE, CLAIM, DESCEND, FOUND, ASCEND, RESET };
@@ -198,7 +200,6 @@ private:
     Vector2 pressAt = { 0.0f, 0.0f };
     bool panning = false;           // ...and has travelled: a drag
     double panXKm = 0.0, panYKm = 0.0;
-    bool leanHeld = false;          // a drag placed the view; no lean till a zoom
 
     bool havePointer = false;
     Vector2 lastPointer = { 0.0f, 0.0f };

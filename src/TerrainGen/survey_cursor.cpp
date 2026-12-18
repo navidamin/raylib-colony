@@ -53,7 +53,7 @@ const SurveyLevelDef LADDER[SURVEY_LEVEL_COUNT] =
 // window and different on a wide one, and conflating them is what kept
 // the cursor in the middle of the screen.
 double SnapOffset(double offsetKm, double spanKm, double footprintKm,
-                  double limitKm)
+                  double limitKm, double centreKm = 0.0)
 {
     // The level's grid is the set of footprints of the level below, laid
     // out so they tile the window: an odd count puts a cell on the
@@ -67,10 +67,12 @@ double SnapOffset(double offsetKm, double spanKm, double footprintKm,
     // -87.5 ... -12.5, +12.5 ... +87.5, i.e. indices -4..+3. Clamping to
     // a symmetric +-3 would refuse the westmost/southmost cell and snap
     // the cursor a whole cell away from where the player is pointing.
+    // The reach is centred where the view is, which zooming about the
+    // pointer moves off the window centre; the grid stays the window's.
     double limit = (limitKm - footprintKm) * 0.5;
     if (limit <= 0.0) return 0.0;
-    double maxIndex = std::floor(limit / footprintKm - phase + 1e-9);
-    double minIndex = std::ceil(-limit / footprintKm - phase - 1e-9);
+    double maxIndex = std::floor((centreKm + limit) / footprintKm - phase + 1e-9);
+    double minIndex = std::ceil((centreKm - limit) / footprintKm - phase - 1e-9);
     if (maxIndex < minIndex) return 0.0;
 
     double index = std::floor(offsetKm / footprintKm - phase + 0.5);
@@ -83,12 +85,13 @@ double SnapOffset(double offsetKm, double spanKm, double footprintKm,
 // nominal window: on a wide screen they differ, and clamping both axes to
 // the nominal one is what confined the cursor to a square in the middle
 // of the screen.
-double ClampOffset(double offsetKm, double spanKm, double footprintKm)
+double ClampOffset(double offsetKm, double spanKm, double footprintKm,
+                   double centreKm = 0.0)
 {
     double limit = (spanKm - footprintKm) * 0.5;
-    if (limit <= 0.0) return 0.0;
-    if (offsetKm > limit) return limit;
-    if (offsetKm < -limit) return -limit;
+    if (limit <= 0.0) return centreKm;
+    if (offsetKm > centreKm + limit) return centreKm + limit;
+    if (offsetKm < centreKm - limit) return centreKm - limit;
     return offsetKm;
 }
 
@@ -291,15 +294,15 @@ void SurveyCursorTrack(SurveyCursor* cursor, const SurveyViewport& viewport,
 
     if (cursor->snapToGrid)
     {
-        cursor->offsetXKm = SnapOffset(dx, cursor->windowSpanKm,
-                                       cursor->footprintKm, reachX);
-        cursor->offsetYKm = SnapOffset(dy, cursor->windowSpanKm,
-                                       cursor->footprintKm, reachY);
+        cursor->offsetXKm = SnapOffset(dx, cursor->windowSpanKm, cursor->footprintKm,
+                                       reachX, cursor->reachCentreXKm);
+        cursor->offsetYKm = SnapOffset(dy, cursor->windowSpanKm, cursor->footprintKm,
+                                       reachY, cursor->reachCentreYKm);
     }
     else
     {
-        cursor->offsetXKm = ClampOffset(dx, reachX, cursor->footprintKm);
-        cursor->offsetYKm = ClampOffset(dy, reachY, cursor->footprintKm);
+        cursor->offsetXKm = ClampOffset(dx, reachX, cursor->footprintKm, cursor->reachCentreXKm);
+        cursor->offsetYKm = ClampOffset(dy, reachY, cursor->footprintKm, cursor->reachCentreYKm);
     }
 }
 

@@ -134,6 +134,10 @@ struct SurveyCursor
     // unzoomed caller wants.
     double reachAcrossKm = 0.0;
     double reachDownKm = 0.0;
+    // Where that reach is centred, east / north of the window centre: the
+    // middle of the screen once the view has been zoomed about the pointer.
+    double reachCentreXKm = 0.0;
+    double reachCentreYKm = 0.0;
     double windowLatDeg = 0.0;      // window centre on the moon
     double windowLonDeg = 0.0;
     double footprintKm = 0.0;
