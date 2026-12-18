@@ -230,7 +230,7 @@ private:
     // magnifies, the one surface for the view the globe stopped on, laid
     // into the globe where it lies (LunarGlobeDetail). Built a piece a
     // frame into a canvas, a third of a second after the globe stops, and
-    // shown when it is whole; GPU path and ?ground=surface only; dropped
+    // shown when it is whole; where the one surface draws only; dropped
     // below the globe.
     struct GlobeDetail
     {

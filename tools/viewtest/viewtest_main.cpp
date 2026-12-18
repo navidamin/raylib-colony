@@ -37,6 +37,7 @@
 #include "game_enums.h"
 #include "game_structs.h"
 #include "terrain_synthesis.h"
+#include "terrain_gpu.h"
 #include "lunar_frame.h"
 #include "lunar_globe.h"
 #include "survey_flow.h"
@@ -109,17 +110,17 @@ static ViewNotes NotesForView(int level, bool hasColony)
                 {"OK",   "Claiming flies: the globe turns and zooms onto"},
                 {"OK",   "  the district (--shots keeps 25/50/80 % frames)."},
                 {"OK",   "Zoomed in it is the whole 1.3 km mosaic,"},
-                {"OK",   "  sharpened; with ?ground=surface, once it"},
-                {"OK",   "  stops, the district's ground fades in."},
-                {"GAP",  "Zoom stops at x8, and the default ground"},
-                {"GAP",  "  style gets no deep zoom (it looked worse)."},
+                {"OK",   "  sharpened; once it stops, the district's"},
+                {"OK",   "  ground fades in at the photograph's tone."},
+                {"GAP",  "Zoom stops at x8; ?ground=chain (and WebGL1)"},
+                {"GAP",  "  get no deep zoom (the chain looked worse)."},
             }};
     case 1:
-        if (GetGroundStyle() == GroundStyle::SURFACE)
+        if (SurfaceGroundInUse())
             return {
                 "DISTRICT", "200 km window, 25 km cursor - one surface",
                 {
-                    {"OK",   "One model of the ground (?ground=surface):"},
+                    {"OK",   "One model of the ground (the default):"},
                     {"OK",   "  measured relief + detail below it, one sun."},
                     {"OK",   "  The site is this ground seen closer."},
                     {"OK",   "The cursor is the next rung's window: it"},

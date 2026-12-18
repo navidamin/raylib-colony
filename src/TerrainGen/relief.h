@@ -51,19 +51,26 @@ const char* DistrictStyleName();          // "real relief" | "supersampled"
 const int DISTRICT_SUPERSAMPLE = 2;
 
 // What every window (district, site, Colony view) is drawn with, chosen
-// once: COLONY_GROUND=surface on the desktop, ?ground=surface in a browser.
-//   CHAIN (the default): the terrain chain, per window, as above.
-//   SURFACE: the one surface (phase 1 of the ladder overhaul,
-//     GenerateSurfaceWindowGPU): the measured relief plus synthetic detail
-//     below it, one sun, a function of place and scale only -- so the site
-//     is the district's own ground seen closer. GPU (GLSL 330 / ES 3.00)
-//     only; elsewhere the chain draws.
+// once: COLONY_GROUND=chain|surface on the desktop, ?ground=chain|surface
+// in a browser.
+//   SURFACE (the default since 2026-12-18): the one surface (phase 1 of
+//     the ladder overhaul, GenerateSurfaceWindowGPU): the measured relief
+//     plus synthetic detail below it, one sun, a function of place and
+//     scale only -- so the site is the district's own ground seen closer.
+//     GPU (GLSL 330 / ES 3.00) only; elsewhere the chain draws, exactly as
+//     it did (terrain_gpu.h SurfaceGroundInUse says which).
+//   CHAIN: the terrain chain, per window, in the district style above.
+//     Asking for a district style (?district=relief|super) without a
+//     ground asks for the chain: the old links still mean what they did.
 enum class GroundStyle { CHAIN, SURFACE };
 GroundStyle GetGroundStyle();
 
 // The relief tiles are read: the district's relief style, or the one
-// surface, which stands on them at every scale.
+// surface where it is drawn, which stands on them at every scale. Where
+// the surface was asked for but cannot run, nothing is read -- the chain
+// draws as it did. SetSurfaceInUse is SurfaceGroundInUse's to call.
 bool ReliefActive();
+void SetSurfaceInUse(bool on);
 
 // Where the tiles live. On the desktop a directory (default data/relief,
 // relative to the working directory); in the browser a URL prefix (default

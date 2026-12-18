@@ -2512,6 +2512,20 @@ bool SurfaceWindowAvailable()
     return GetTerrainPath() == TERRAIN_PATH_GPU && Dialect() != DIALECT_100;
 }
 
+bool SurfaceGroundInUse()
+{
+    static const bool inUse = []()
+    {
+        const bool asked = GetGroundStyle() == GroundStyle::SURFACE;
+        const bool on = asked && SurfaceWindowAvailable();
+        if (asked && !on)
+            TraceLog(LOG_INFO, "TERRAIN: the one surface needs the GPU path and GLSL 3; the chain draws");
+        SetSurfaceInUse(on);
+        return on;
+    }();
+    return inUse;
+}
+
 bool GenerateSurfaceWindowGPU(double latDeg, double lonDeg, double spanKm, int res,
                               TerrainGpuChain* out, bool* usedRelief, double scaleLatDeg)
 {

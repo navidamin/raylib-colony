@@ -4,6 +4,7 @@
 #include "lunar_dem_shared.h"
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <cstdint>
@@ -401,25 +402,43 @@ GroundStyle GetGroundStyle()
     static const GroundStyle style = []()
     {
         const char* v = std::getenv("COLONY_GROUND");
+        bool districtAsked = std::getenv("COLONY_DISTRICT") != nullptr;
 #if RELIEF_WEB
         if (!v)
         {
             int web = EM_ASM_INT({
-                return /[?&]ground=surface/.test(window.location.search) ? 1 : 0;
+                var m = /[?&]ground=(surface|chain)/.exec(window.location.search);
+                return m ? (m[1] == 'chain' ? 2 : 1) : 0;
             });
-            if (web) v = "surface";
+            if (web != 0) v = (web == 2) ? "chain" : "surface";
         }
+        if (!districtAsked)
+            districtAsked = EM_ASM_INT({
+                return /[?&]district=(relief|super)/.test(window.location.search) ? 1 : 0;
+            }) != 0;
 #endif
-        bool surface = v && std::strcmp(v, "surface") == 0;
-        TraceLog(LOG_INFO, "TERRAIN: ground: %s", surface ? "one surface" : "chain");
-        return surface ? GroundStyle::SURFACE : GroundStyle::CHAIN;
+        // The one surface unless the chain is asked for -- by name, or by
+        // asking for one of its district styles.
+        bool chain = v ? std::strcmp(v, "chain") == 0 : districtAsked;
+        TraceLog(LOG_INFO, "TERRAIN: ground: %s", chain ? "chain" : "one surface");
+        return chain ? GroundStyle::CHAIN : GroundStyle::SURFACE;
     }();
     return style;
 }
 
+namespace
+{
+std::atomic<bool> g_surfaceInUse{false};
+}
+
+void SetSurfaceInUse(bool on)
+{
+    g_surfaceInUse = on;
+}
+
 bool ReliefActive()
 {
-    return GetDistrictStyle() == DistrictStyle::RELIEF || GetGroundStyle() == GroundStyle::SURFACE;
+    return GetDistrictStyle() == DistrictStyle::RELIEF || g_surfaceInUse;
 }
 
 const char* DistrictStyleName()

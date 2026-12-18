@@ -75,8 +75,9 @@ Two checks guard the ladder: `survey_cursor_test` (run by CI's ctest as
 `tools/lunarmap/web_site_level_test.mjs` (run before every deploy) fails
 if the site level comes up without its ground — regolith included — in
 a browser at 1656×960. It walks `lunar_map`, the game, the game with
-`?terrain=gpu` (the path a device with a real GPU takes), and that again
-with `?district=relief`.
+`?terrain=gpu` (the path a device with a real GPU takes, where the game
+draws the one surface), and that again with `?ground=chain` and
+`?district=relief` (the older ground).
 
 ---
 
@@ -252,8 +253,9 @@ and the archetype is the claimed region's. The state machine is
 `SiteSelectionController` (src/SiteSelection, shared with `lunar_map`);
 `SurveyFlow` (src/Engine) runs it a frame at a time for the Engine, the
 harness and the preview tool; `rendermanager_survey.cpp` draws it. The
-levels' ground is the terrain chain's (a window keyed by place and span in
-the terrain cache); the DEM only judges. Claims inside the polar cap
+levels' ground is the one surface's, or the terrain chain's where it
+cannot run (a window keyed by place and span in the terrain cache); the
+DEM only judges. Claims inside the polar cap
 (`SITE_POLAR_FRAME_LAT_DEG`) are refused until a tangent-plane frame
 exists (plan D7). Levels 2 and 3 can be dragged: the view slides, the
 release moves the window there (and the region card re-labels across a
@@ -405,9 +407,11 @@ grey in `lunar_map` and craterless in the game (the question asked the
 wrong way); on 2026-09-24 it came up blurred — WebGL1, 512 px on the
 CPU, drawn 3x stretched. WebGL2 ended the split.
 
-**The district has two styles; supersampled is the default** (since
-2026-12-17: the playtests found it the one that continues into level 3,
-which is still synthesized from the photograph). It draws level 2 with
+**The chain's district has two styles; supersampled is the default**
+(since 2026-12-17: the playtests found it the one that continues into
+level 3, synthesized from the photograph). They are the older ground's
+(`?ground=chain`, and wherever the one surface below cannot run): asking
+for one by name (`?district=relief|super`) asks for the chain. It draws level 2 with
 the synthesizer, built at twice the screen's width on the GPU and
 averaged 2x2 down (`TerrainGpuHalve`). The other, `?district=relief` in a
 browser (`COLONY_DISTRICT=relief` on the desktop), is the Moon's **real
@@ -430,8 +434,9 @@ the lighting decision: `docs/design/site-selection/level2-relief.md`.
 One switch, `GetDistrictStyle()` (`relief.h`); every relief entry point
 answers "no tiles" unless `ReliefActive()`.
 
-**The one surface** (ladder overhaul phase 1, a playtest:
-`?ground=surface` / `COLONY_GROUND=surface`, `GetGroundStyle()`) draws
+**The one surface** (ladder overhaul phase 1, **the default ground since
+2026-12-18**; `?ground=chain` / `COLONY_GROUND=chain` for the older one,
+`GetGroundStyle()`) draws
 every window — district, site, Colony view — from one model of the
 ground instead of a chain per window: the measured relief (LOLA + the
 Kaguya tiles) cubic between samples, synthetic relief and craters below
@@ -439,7 +444,9 @@ what was measured (each wavelength fading in as it grows past a few
 pixels), the mosaic's albedo blurred of its own light, one sun
 (`GenerateSurfaceWindowGPU`, `FS_SURFACE` in `terrain_gpu.cpp`). Its
 lattices are the Moon's, so the site is the district's own ground seen
-closer. GPU with GLSL 330 / ES 3.00 only; elsewhere the chain draws.
+closer. GPU with GLSL 330 / ES 3.00 only; elsewhere the chain draws,
+exactly as before and without the relief tiles: `SurfaceGroundInUse()`
+decides once and is what everything that draws the surface asks.
 The log says `one surface on real relief|LOLA`. `terrain_probe --north`
 holds its window against the mosaic and fails if it is upside down (CI
 runs it: it was, for its first day); `terrain_probe --surface KM` writes

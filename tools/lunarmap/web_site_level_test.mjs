@@ -50,26 +50,30 @@ import { fileURLToPath } from 'node:url';
 const RELIEF_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../data/relief');
 
 const [dir, target = 'lunar_map', mode = '', style = ''] = process.argv.slice(2);
-// The district's style (relief.h). Supersampled is the default: the
-// synthesizer built 2x and averaged down. 'relief' asks for
+// The ground (relief.h GroundStyle). The one surface is the default:
+// every window a view of it -- on the GPU path both levels must be, and
+// elsewhere the chain draws as it did, without relief. 'chain' asks for
+// ?ground=chain, the terrain chain with its supersampled district (the
+// synthesizer built 2x and averaged down); 'relief' for the chain with
 // ?district=relief, the district drawn from the moon's measured relief.
+// 'surface' asks for the default by name.
+const chainGround = style === 'chain' || style === 'relief';
 const reliefDistrict = style === 'relief';
-// 'surface': ?ground=surface, every window drawn as a view of the one
-// surface (relief.h GroundStyle) -- on the GPU path both levels must be.
-const surfaceGround = style === 'surface';
-const superDistrict = !reliefDistrict && !surfaceGround;
+const surfaceGround = !chainGround;
+const superDistrict = chainGround && !reliefDistrict;
 const game = target === 'colony_game';
 if (!dir || !['lunar_map', 'colony_game'].includes(target)
     || !fs.existsSync(path.join(dir, target + '.html'))) {
   console.error('usage: web_site_level_test.mjs <dir containing lunar_map.html '
-                + 'and/or colony_game.html> [lunar_map|colony_game] [gpu|cpu] [relief|surface]');
+                + 'and/or colony_game.html> [lunar_map|colony_game] [gpu|cpu] [chain|relief|surface]');
   process.exit(2);
 }
-const query = [mode === 'gpu' ? 'terrain=gpu' : '', reliefDistrict ? 'district=relief' : '',
-               surfaceGround ? 'ground=surface' : '']
+const query = [mode === 'gpu' ? 'terrain=gpu' : '', chainGround ? 'ground=chain' : '',
+               reliefDistrict ? 'district=relief' : '', style === 'surface' ? 'ground=surface' : '']
   .filter(Boolean).join('&');
 const page = target + '.html' + (query ? '?' + query : '');
-const label = target + (mode === 'gpu' ? ' (GPU path)' : '') + (reliefDistrict ? ' (district real relief)' : '') + (surfaceGround ? ' (one surface)' : '');
+const label = target + (mode === 'gpu' ? ' (GPU path)' : '')
+  + (!game ? '' : reliefDistrict ? ' (chain, district real relief)' : superDistrict ? ' (chain, supersampled)' : ' (one surface)');
 
 // Playwright from wherever it is: a local install, or the global one.
 let chromium;
@@ -163,6 +167,9 @@ try {
   if (game && surfaceGround) {
     if (mode === 'gpu' && !/one surface/.test(district))
       throw new Error('asked for the one surface, the district was not: ' + district);
+    // Where the surface cannot run, the chain draws as it did: no relief.
+    if (!/one surface/.test(district) && log.some(l => /real relief/.test(l) && !/one surface/.test(l)))
+      throw new Error('the surface could not run, and the chain it fell back to drew real relief');
     console.log(`district: ${district.replace(/^.*TERRAIN: /, '')}`);
   } else if (game && superDistrict) {
     if (mode === 'gpu') {

@@ -155,6 +155,12 @@ bool TerrainGpuHalve(TerrainGpuChain* chain);
 // by default (999); a piece of a bigger picture passes the picture's, so
 // the pieces share one projection and meet edge to edge.
 bool SurfaceWindowAvailable();
+// The one surface draws the game's windows: asked for (relief.h
+// GetGroundStyle, the default) and this GPU can run it. Decided once, on
+// the first ask -- which needs the GL context -- and told to the relief
+// tiles (SetSurfaceInUse), which are read for it. Everything that draws
+// the surface asks this, not the style.
+bool SurfaceGroundInUse();
 bool GenerateSurfaceWindowGPU(double latDeg, double lonDeg, double spanKm, int res,
                               TerrainGpuChain* out, bool* usedRelief = nullptr,
                               double scaleLatDeg = 999.0);

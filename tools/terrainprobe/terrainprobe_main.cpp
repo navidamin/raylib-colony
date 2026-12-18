@@ -240,6 +240,9 @@ int main(int argc, char** argv)
     SetTraceLogLevel(LOG_INFO);
     SetConfigFlags(FLAG_WINDOW_HIDDEN);
     InitWindow(320, 240, "terrain_probe");
+    // The surface reads the relief tiles only once it is known to draw.
+    if ((north || surfaceKm > 0.0) && !SurfaceGroundInUse())
+        std::printf("the one surface cannot run here (needs the GPU path and GLSL 3)\n");
 
     if (surfaceKm > 0.0)
     {

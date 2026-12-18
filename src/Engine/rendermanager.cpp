@@ -73,8 +73,7 @@ bool DistrictWindow(const RenderManager::TerrainKey& key)
 // district, the site and the Colony view alike, where the GPU can run it.
 bool SurfaceWindow(const RenderManager::TerrainKey& key)
 {
-    return key.spanTenths > 0 && GetGroundStyle() == GroundStyle::SURFACE
-        && SurfaceWindowAvailable();
+    return key.spanTenths > 0 && SurfaceGroundInUse();
 }
 
 // The extent a window's relief is read over: the surface reads half as

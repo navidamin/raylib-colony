@@ -520,7 +520,7 @@ void RenderManager::SurveyDrawWindowRung(const SiteSelectionController& ctl,
         double vLat = 0.0, vLon = 0.0;
         ctl.ViewCentreLatLon(&vLat, &vLon);
         double span = WindowTextureSpanKm(c->windowSpanKm);
-        if (GetGroundStyle() == GroundStyle::SURFACE) ReliefPrefetch(vLat, vLon, span * 1.5);
+        if (SurfaceGroundInUse()) ReliefPrefetch(vLat, vLon, span * 1.5);
         else if (span >= RELIEF_MIN_SPAN_KM) ReliefPrefetch(vLat, vLon, span);
     }
     {
@@ -662,8 +662,7 @@ void RenderManager::ReleaseSkirt()
 void RenderManager::SurveyDrawSkirt(const SurveyCursor& cursor, const SurveyViewport& vp,
                                     float coveredKm, int w, int h)
 {
-    if (GetGroundStyle() != GroundStyle::SURFACE || !SurfaceWindowAvailable()
-        || !TerrainChainOnGpu() || cursor.windowSpanKm <= 0.0)
+    if (!SurfaceGroundInUse() || !TerrainChainOnGpu() || cursor.windowSpanKm <= 0.0)
         return;
     const float pieceKm = WindowTextureSpanKm(cursor.windowSpanKm) * 0.5f;
     if (cursor.windowLatDeg != skirtLat || cursor.windowLonDeg != skirtLon
@@ -848,8 +847,7 @@ void GlobeDetailOffset(double centreLat, double centreLon, double latDeg, double
 // or not (2026-12-18).
 bool GlobeDetailGround()
 {
-    return !g_globeDetailFailed && GetGroundStyle() == GroundStyle::SURFACE
-        && SurfaceWindowAvailable() && TerrainChainOnGpu();
+    return !g_globeDetailFailed && SurfaceGroundInUse() && TerrainChainOnGpu();
 }
 
 } // namespace

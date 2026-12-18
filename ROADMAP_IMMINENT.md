@@ -68,7 +68,7 @@ phase numbers (not the project's):
 | Phase | What | State |
 |---|---|---|
 | 0 | Quick fixes (below) | ✅ done 2026-12-17 |
-| 1 | One surface for the whole Moon: tiles where every pixel depends only on place and scale; one height model (LOLA + Kaguya + synthetic below 237 m), one albedo, one sun | prototype done (`tools/onesurface/`): a dive with no cut |
+| 1 | One surface for the whole Moon: tiles where every pixel depends only on place and scale; one height model (LOLA + Kaguya + synthetic below 237 m), one albedo, one sun | ✅ the game's default ground since 2026-12-18 |
 | 2 | Motion: every change a camera flight over that surface, detail streamed coarse to fine, no stalls; eased zoom, pinch, momentum | after 1 |
 | 3 | One UI system: shared tokens with the unit screens, motion, labels by zoom, a name for every place | alongside 1-2 |
 | 4 | Site selection as a map: layers on the ground, the verdict on the ground, compare sites, a founding moment | after 2 |
@@ -106,7 +106,20 @@ phase numbers (not the project's):
   (deblock or store losslessly); the synthetic layer is a stand-in for the
   game's own regolith, which phase 1 proper ports.
 
-### Phase 1: The One Surface in the Game ✅ COMPLETE (as a playtest)
+### Phase 1: The One Surface in the Game ✅ COMPLETE (the default since 2026-12-18)
+
+- Made the default 2026-12-18, after four playtests: `/ladder/` draws
+  every window -- district, site, Colony view -- and the globe's deepest
+  zoom from the one surface. `?ground=chain` (`COLONY_GROUND=chain`) is
+  the old ground, and asking for a district style (`?district=relief`)
+  asks for it too, so old links mean what they did. Where the surface
+  cannot run (WebGL1, a software rasterizer: the CPU path) the chain
+  draws exactly as before, and no relief tiles are read for it:
+  `SurfaceGroundInUse()` decides once and tells the tiles
+  (`SetSurfaceInUse`). The browser check walks the game on the GPU path
+  (the surface), on the CPU path (the chain, no relief), and with
+  `chain` and `relief`.
+
 
 - `/ladder/?ground=surface` draws every window (district, site, Colony
   view) as a view of the one surface (`GenerateSurfaceWindowGPU`): the
