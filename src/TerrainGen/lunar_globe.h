@@ -47,19 +47,26 @@ struct LunarGlobeDetail
     double widthKm = 0.0, heightKm = 0.0;
     double scaleLatDeg = 0.0;
     float mix = 0.0f;
+    float edge = 0.03f;                     // its edge fades over this fraction of it
+    float match = 1.0f;                     // with low and photoLow: 1 at the photograph's tone, 0 as built
+    float tone = 0.0f;                      // as an `over`: how far the tone round it follows it
 };
 
 // Draw the globe filling the given viewport, centred. Pure 2D: no depth
 // buffer, no camera mode, nothing to restore -- HUD drawn afterwards
-// simply lands on top. With a detail, that picture where it lies.
+// simply lands on top. With a detail, that picture where it lies; with
+// `over`, a second one laid over it (in a second pass: the first can take
+// all the texture units a draw has).
 void DrawLunarGlobe(int screenWidth, int screenHeight,
-                    const LunarGlobeDetail* detail = nullptr);
+                    const LunarGlobeDetail* detail = nullptr,
+                    const LunarGlobeDetail* over = nullptr);
 
 // The same, through a given camera rather than the orbital one, and at any
 // zoom -- the orbital camera stops at ORBITAL_ZOOM_MAX. What a window rung
 // shows past the edge of its ground while it is dragged.
 void DrawLunarGlobeView(const OrbitalCamera& camera, int screenWidth, int screenHeight,
-                        const LunarGlobeDetail* detail = nullptr);
+                        const LunarGlobeDetail* detail = nullptr,
+                        const LunarGlobeDetail* over = nullptr);
 
 // The mosaic's texel, km: what the globe can show before it only magnifies.
 double LunarGlobeTexelKm();

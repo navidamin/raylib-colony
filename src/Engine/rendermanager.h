@@ -258,6 +258,11 @@ private:
     GlobeDetail globeShown, globeBuilding;
     static void FreeGlobeDetail(GlobeDetail& d);
     static void MatchGlobeDetail(GlobeDetail& d);
+    // A picture's tone and the photograph's, averaged over cells of 32
+    // texels, for the globe shader to draw one at the other's.
+    static bool ToneMatch(Texture2D picture, double latDeg, double lonDeg,
+                          double widthKm, double heightKm,
+                          RenderTexture2D* low, Texture2D* photoLow);
     double globeSeenLat = 999.0, globeSeenLon = 999.0, globeSeenZoom = 0.0;
     double globeStillSince = 0.0;
     bool globeDetailImmediate = false;
@@ -285,6 +290,7 @@ private:
                                    double spanKm, int res, int n, double scaleLatDeg);
     static bool StepSurfaceCanvas(SurfaceCanvas& c);   // one piece; false: it cannot build
     static void FreeSurfaceCanvas(SurfaceCanvas& c);
+    static double SurfaceCanvasReliefKm(const SurfaceCanvas& c);  // the relief its pieces read
     // A dive (a flight into the cursor, rendermanager_survey.cpp): the
     // ground ahead of the camera, streamed coarse to fine -- one picture
     // an octave of the zoom, each the screen at that zoom where the camera
@@ -337,9 +343,36 @@ private:
     void DrawDive(const SiteSelectionController& ctl, int w, int h, float pxPerKm, float sx);
     void LandDive(const SiteSelectionController& ctl);
     void ReleaseDive();
-    // A window built elsewhere (a dive's destination), handed to the cache.
+    // A flight between the globe and a district (rendermanager_survey.cpp):
+    // the district's window laid into the globe where it lies, fading in
+    // as it becomes sharper than the photograph. Into a district it is
+    // built during the flight, a piece a frame, and handed to the terrain
+    // cache on landing; out of one it is the window the district drew.
+    struct GlobeLanding
+    {
+        SurfaceCanvas canvas;               // into a district, unless cached
+        RenderTexture2D low = {};           // its tone, over cells (ToneMatch)
+        Texture2D photoLow = {};            // the photograph's, over the same cells
+        double toneAt = -1.0;               // when they were made
+        double lateAt = -1.0;               // a cached window that came in flight: when
+        int serial = -1;                    // the controller's FlightSerial
+        bool active = false;                // a canvas is waiting to land
+        double latDeg = 0.0, lonDeg = 0.0;  // the window's centre
+        float spanKm = 0.0f;                // its texture span
+        double startedAt = 0.0;
+    };
+    GlobeLanding landing;
+    void UpdateGlobeLanding(const SiteSelectionController& ctl, int w, int h);
+    bool GlobeLandingDetail(const SiteSelectionController& ctl, int w, int h,
+                            LunarGlobeDetail* out);
+    void LandGlobeLanding(const SiteSelectionController& ctl);
+    void ReleaseGlobeLanding();
+    static void LandingTone(GlobeLanding& l, Texture2D picture);
+    // A window built elsewhere (a dive's destination, a claim's district),
+    // handed to the cache. It was built in pieces, which read their relief
+    // over reliefKm round the centre, less than a whole window reads.
     void AdoptTerrainWindow(const LunarPoint& point, float spanKm, RenderTexture2D target,
-                            bool reliefPending, double ms);
+                            bool reliefPending, double ms, double reliefKm = 0.0);
     void SurveyDrawRegionCard(const RegionIdentity& id, int level, int px, int py, int pw,
                               const char* hoverKey, float psrKm);
     void SurveyDrawLevelCard(int level, const GroundStats& g,

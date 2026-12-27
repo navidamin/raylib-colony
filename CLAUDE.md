@@ -259,9 +259,10 @@ DEM only judges. Claims inside the polar cap
 (`SITE_POLAR_FRAME_LAT_DEG`) are refused until a tangent-plane frame
 exists (plan D7). Levels 2 and 3 can be dragged: the view slides, the
 release moves the window there (and the region card re-labels across a
-border), and Esc comes back up centred where the view is -- from the
-site, flying (`BeginAscentZoom`, flight kind 3: the dive backwards; the
-game turns it on with `SetAscentFlies`, `lunar_map` stays instant). The old grid
+border), and Esc comes back up centred where the view is -- flying
+(`BeginAscentZoom`, flight kind 3: the dive backwards; from the district,
+`BeginGlobeAscent`, kind 4: out to the globe; the game turns both on with
+`SetAscentFlies`, `lunar_map` stays instant). The old grid
 picker (`View::SITE_SELECTION`) and the 100 km Planet view are gone.
 - Each place is classified with a `SiteArchetype` (MARE_INDUSTRIAL, HIGHLAND_CONSTRUCTION, POLAR_VOLATILE, KREEP_SCIENTIFIC, LAVA_TUBE, MIXED) from its region's real composition
 - `FoundSect(point)` refuses a sect inside another colony's territory, closer than `SECT_MIN_SPACING_KM` to any sect, or with its footprint outside the `COLONY_WINDOW_KM` window
@@ -473,7 +474,18 @@ passes, and the site's window handed to the terrain cache on landing
 other pictures stay while the player is on that site, and Esc flies back
 up through them, finest first (`DiveCovers` decides whether they still
 fit the way up; after a drag at the site they do not, and new ones are
-built in flight).
+built in flight). The claim's flight off the globe does the same for the
+district: its window is built a piece a frame as the globe turns and
+zooms (waiting the flight's first half for the relief tiles), laid into
+the globe where it lies as it outgrows the photograph, and adopted on
+landing (`GlobeLanding`, `UpdateGlobeLanding`; the flight's own camera,
+`FlightGlobeView`, is not held to `ORBITAL_ZOOM_MAX`, so it lands at the
+district's scale on any screen); Esc at the district flies out with the
+same window fading into the globe. The surface is darker or lighter than
+the photograph there, so over the last two octaves the picture goes from
+the photograph's tone to its own while a pass multiplies the globe round
+it the other way (`uPass` 2 in `lunar_globe.cpp`, `ToneMatch`): the two
+meet at its edge at every step, and the end frames are the district's.
 Prototype and numbers:
 `tools/onesurface/` (`one_surface`); plan: ROADMAP_IMMINENT.md, "The
 Ladder Overhaul".

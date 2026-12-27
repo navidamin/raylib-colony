@@ -108,7 +108,9 @@ static ViewNotes NotesForView(int level, bool hasColony)
                 {"OK",   "RIGHT-CLICK spins it on / off. It starts still,"},
                 {"OK",   "  and comes back still and zoomed out (x1.3)."},
                 {"OK",   "Claiming flies: the globe turns and zooms onto"},
-                {"OK",   "  the district (--shots keeps 25/50/80 % frames)."},
+                {"OK",   "  the district (--shots keeps 25/50/80 % frames),"},
+                {"OK",   "  its ground built in flight and faded in, so"},
+                {"OK",   "  it lands on it; Esc there flies back out."},
                 {"OK",   "Zoomed in it is the whole 1.3 km mosaic,"},
                 {"OK",   "  sharpened; once it stops, the district's"},
                 {"OK",   "  ground fades in at the photograph's tone."},
@@ -128,7 +130,7 @@ static ViewNotes NotesForView(int level, bool hasColony)
                     {"OK",   "The dive streams the ground ahead of it, a"},
                     {"OK",   "  picture an octave, from when the pointer"},
                     {"OK",   "  rests; Esc at the site flies back up"},
-                    {"OK",   "  through them."},
+                    {"OK",   "  through them, and Esc here to the globe."},
                     {"GAP",  "DRAG release rebuilds the window in one frame"},
                     {"GAP",  "  (phase 2, next)."},
                 }};
@@ -610,6 +612,18 @@ static bool ScriptedFounding(ViewTestContext& ctx, double lat, double lon, bool 
         if (ctx.flow.Controller().Level() != 1) return false;
         StepAt(ctx, target.latDeg, target.lonDeg, false);
         Shot(ctx, "district_back");
+        // And out to the globe, the district fading into it, and the
+        // claim again (a few km off the first: the pointer's pixel).
+        StepEscape(ctx);
+        Shot(ctx, "flight4_00");
+        Fly(ctx, "flight4", true);
+        if (ctx.flow.Controller().Level() != 0) return false;
+        StepAt(ctx, lat, lon, false);
+        Shot(ctx, "globe_back");
+        StepAt(ctx, lat, lon, true, false);
+        Fly(ctx, "flight1b", false);
+        if (ctx.flow.Controller().Level() != 1) return false;
+        StepAt(ctx, target.latDeg, target.lonDeg, false);
         StepAt(ctx, target.latDeg, target.lonDeg, true, false);
         Fly(ctx, "flight2b", false);
         if (ctx.flow.Controller().Level() != 2) return false;

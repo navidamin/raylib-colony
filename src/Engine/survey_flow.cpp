@@ -167,9 +167,12 @@ SurveyFlow::Frame SurveyFlow::EndFrame(RenderManager& rm)
 
     if (ctl.Commit()) f.rungChanged = true;
 
-    // The flight back up lands on the rung it ascended to, whose window
-    // is drawn as it flies.
-    if (ctl.FlightActive() && ctl.FlightKind() != 3)
+    // The flights back up land on the rung they ascended to, whose window
+    // is drawn as they fly; and where the surface streams, the flights
+    // down build their own destination, in pieces -- asked for here it
+    // would be built whole, a stall at the flight's first frame.
+    const int kind = ctl.FlightKind();
+    if (ctl.FlightActive() && (kind == 1 || kind == 2) && !rm.DiveStreams())
     {
         // Have the destination's ground building while the flight hides
         // the cost.
@@ -178,10 +181,7 @@ SurveyFlow::Frame SurveyFlow::EndFrame(RenderManager& rm)
         int nextLevel = std::min(levelBefore + 1, SURVEY_LEVEL_COUNT - 1);
         if (ctl.FlightKind() == 1) { target.latDeg = hoverLat; target.lonDeg = hoverLon; }
         else                       { target.latDeg = cursorLat; target.lonDeg = cursorLon; }
-        // A dive builds its destination itself, in pieces; asked for here
-        // it would be built whole, a stall at the dive's first frame.
-        if (ctl.FlightKind() == 1 || !rm.DiveStreams())
-            rm.RequestGround(target, rm.WindowTextureSpanKm(ladder[nextLevel].windowSpanKm));
+        rm.RequestGround(target, rm.WindowTextureSpanKm(ladder[nextLevel].windowSpanKm));
     }
 
     if (ctl.Founded())

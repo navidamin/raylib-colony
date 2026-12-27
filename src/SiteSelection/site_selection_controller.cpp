@@ -44,6 +44,16 @@ SurveyViewport LadderViewportZoomed(int screenW, int screenH, float zoomK,
     return v;
 }
 
+// The globe's zoom at which a span of ground fills the screen's height,
+// as a window rung draws it. The globe scales by the screen's short side,
+// so on a portrait screen this is past OrbitalZoomForSpan's -- and past
+// ORBITAL_ZOOM_MAX at the district: the flights hold their own camera.
+double GlobeZoomForWindow(double spanKm, int screenW, int screenH)
+{
+    if (spanKm <= 0.0 || screenW <= 0 || screenH <= 0) return OrbitalZoomForSpan(spanKm);
+    return 1737.4 * screenH / (std::min(screenW, screenH) * 0.46 * spanKm);
+}
+
 float FlightSeconds(double zoomRatio)
 {
     float octaves = std::log2((float)std::max(1.001, zoomRatio));
@@ -133,6 +143,8 @@ void SiteSelectionController::Update(const SurveyInput& in, int screenW, int scr
     pending = Pending::NONE;
     pendingInstant = in.instant;
     pendingReport = in.reportGeometry;
+    lastScreenW = screenW;
+    lastScreenH = screenH;
 
     viewport = SurveyLadderViewport(screenW, screenH);
     const SurveyLevelDef* ladder = GetSurveyLadder();
@@ -379,9 +391,12 @@ bool SiteSelectionController::Commit()
         double childLat = Cursor()->windowLatDeg;
         double childLon = Cursor()->windowLonDeg;
         // What the rung being left had on screen, for the flight back up.
-        const double childSpanKm = Cursor()->windowSpanKm;
+        const SurveyCursor left = *Cursor();
+        const double childSpanKm = left.windowSpanKm;
         const float childZoomK = zoomK;
         const double childCamXKm = camXKm + panXKm, childCamYKm = camYKm + panYKm;
+        double viewLat = 0.0, viewLon = 0.0;
+        ViewCentreLatLon(&viewLat, &viewLon);
         SurveyAscend(&descent);
         level--;
         if (level == 0)
@@ -392,6 +407,8 @@ bool SiteSelectionController::Commit()
             cam.subLonDeg = childLon;
             SetOrbitalCamera(cam);
             PullGlobeOut();
+            if (ascentFlies && !pendingInstant)
+                BeginGlobeAscent(left, childZoomK, viewLat, viewLon);
         }
         else
         {
@@ -545,7 +562,11 @@ void SiteSelectionController::BeginGlobeDescent(double targetLat, double targetL
     flight.fromLat = cam.subLatDeg;
     flight.fromLon = cam.subLonDeg;
     flight.fromGZoom = cam.zoom;
-    flight.toGZoom = OrbitalZoomForSpan(districtKm);
+    // Landing at the district's own scale, so its picture is the last frame.
+    flight.toGZoom = GlobeZoomForWindow(districtKm, lastScreenW, lastScreenH);
+    flight.gLat = cam.subLatDeg;
+    flight.gLon = cam.subLonDeg;
+    flight.gZoom = cam.zoom;
     flight.toLat = targetLat;
     flight.toLon = targetLon;
 
@@ -566,6 +587,51 @@ void SiteSelectionController::BeginGlobeDescent(double targetLat, double targetL
     flight.t = 0.0f;
     flight.seconds = FlightSeconds(flight.toGZoom / flight.fromGZoom);
     flight.active = true;
+    flightSerial++;
+}
+
+void SiteSelectionController::BeginGlobeAscent(const SurveyCursor& left, float leftZoomK,
+                                               double viewLat, double viewLon)
+{
+    // From the district as it was on screen to the globe the instant
+    // ascent shows: PullGlobeOut's zoom, turned to the window's centre.
+    const OrbitalCamera to = GetOrbitalCamera();
+    const double fromGZoom = GlobeZoomForWindow(left.windowSpanKm / std::max(leftZoomK, 0.05f),
+                                                lastScreenW, lastScreenH);
+    if (fromGZoom <= to.zoom * 1.5) return;
+    flight.kind = 4;
+    flight.left = left;
+    flight.fromZoomK = leftZoomK;
+    flight.fromLat = viewLat;
+    flight.fromLon = viewLon;
+    flight.toLat = to.subLatDeg;
+    flight.toLon = to.subLonDeg;
+    flight.fromGZoom = fromGZoom;
+    flight.toGZoom = GetOrbitalCamera().zoom;
+    flight.gLat = viewLat;
+    flight.gLon = viewLon;
+    flight.gZoom = fromGZoom;
+    flight.t = 0.0f;
+    flight.seconds = FlightSeconds(flight.fromGZoom / flight.toGZoom);
+    flight.active = true;
+    flightSerial++;
+}
+
+bool SiteSelectionController::FlightDistrict(SurveyCursor* out, float* zoomK) const
+{
+    if (flight.kind == 1)
+    {
+        *out = MakeSurveyCursor(1, flight.toLat, flight.toLon);
+        *zoomK = 1.0f;
+        return true;
+    }
+    if (flight.kind == 4)
+    {
+        *out = flight.left;
+        *zoomK = flight.fromZoomK;
+        return true;
+    }
+    return false;
 }
 
 void SiteSelectionController::BeginDescentZoom(double targetXKm, double targetYKm,
@@ -695,6 +761,26 @@ void SiteSelectionController::AdvanceFlight(float dt)
         cam.subLatDeg = flight.fromLat + (flight.toLat - flight.fromLat) * k;
         cam.subLonDeg = flight.fromLon + dLon * k;
         cam.zoom = zoom;
+        flight.gLat = cam.subLatDeg;
+        flight.gLon = cam.subLonDeg;
+        flight.gZoom = zoom;
+        SetOrbitalCamera(cam);          // held to ORBITAL_ZOOM_MAX
+    }
+    else if (flight.kind == 4)
+    {
+        // Out to the globe, the zoom in log space, from the view's centre
+        // to the window's.
+        flight.gZoom = flight.fromGZoom *
+                       std::pow(flight.toGZoom / flight.fromGZoom, (double)e);
+        double dLon = flight.toLon - flight.fromLon;
+        while (dLon > 180.0) dLon -= 360.0;
+        while (dLon < -180.0) dLon += 360.0;
+        flight.gLat = flight.fromLat + (flight.toLat - flight.fromLat) * e;
+        flight.gLon = flight.fromLon + dLon * e;
+        OrbitalCamera cam;
+        cam.subLatDeg = flight.gLat;
+        cam.subLonDeg = flight.gLon;
+        cam.zoom = flight.gZoom;
         SetOrbitalCamera(cam);
     }
     else
@@ -729,7 +815,8 @@ void SiteSelectionController::LandFlight()
         SurveyDescend(&descent);
         level++;
     }
-    // Kind 3 ascended as it began: it lands on the rung it flew over.
+    // Kinds 3 and 4 ascended as they began: they land on the rung they
+    // flew over.
     flight.kind = 0;
     flight.active = false;
     landed = true;

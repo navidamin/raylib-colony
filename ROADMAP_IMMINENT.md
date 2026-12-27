@@ -69,7 +69,7 @@ phase numbers (not the project's):
 |---|---|---|
 | 0 | Quick fixes (below) | ✅ done 2026-12-17 |
 | 1 | One surface for the whole Moon: tiles where every pixel depends only on place and scale; one height model (LOLA + Kaguya + synthetic below 237 m), one albedo, one sun | ✅ the game's default ground since 2026-12-18 |
-| 2 | Motion: every change a camera flight over that surface, detail streamed coarse to fine, no stalls; eased zoom, pinch, momentum | in progress: the dive streams, Esc flies back up (2026-12-18) |
+| 2 | Motion: every change a camera flight over that surface, detail streamed coarse to fine, no stalls; eased zoom, pinch, momentum | in progress: the dive streams, Esc flies back up, the globe flights land on built ground (2026-12-27) |
 | 3 | One UI system: shared tokens with the unit screens, motion, labels by zoom, a name for every place | alongside 1-2 |
 | 4 | Site selection as a map: layers on the ground, the verdict on the ground, compare sites, a founding moment | after 2 |
 | 5 | Colony and Sect views on the same surface; the domeforge Sect view merged | last |
@@ -223,6 +223,25 @@ one frame; (5) eased wheel zoom, pinch, momentum.
   into the district rather than vanishing. `lunar_map` cannot draw the
   flight and stays instant (`SetAscentFlies`). The district-to-globe Esc
   is still instant: slice 3.
+- Done 2026-12-27, slice 3: the claim's flight off the globe lands on the
+  district's own picture instead of swapping to it, and Esc at the
+  district flies back out to the globe (flight kind 4) instead of
+  jumping. The district's window is built in flight, a piece a frame,
+  instead of whole in the flight's first frame, laid into the globe by
+  lat/lon as it becomes sharper than the photograph, and adopted on
+  landing; the way out draws the cached window the same way. The
+  surface's tone differs from the photograph's (darker over Mare
+  Imbrium by about 16 of 255), which drew its edge as a step of 7/255
+  across the screen; now the picture goes to its own tone over the last
+  two octaves while a multiply pass takes the globe round it the other
+  way, and the step is gone (the strongest edge left in any frame is a
+  crater). Measured in the walk: the last claim frame against the
+  district, and the district against the first frame out, are 1 of 255
+  apart at the median (the region borders the rung draws aside). The
+  flight's camera is no longer held to `ORBITAL_ZOOM_MAX`, so a portrait
+  screen lands at the district's scale too. In a browser the pieces wait
+  for the relief tiles through the flight's first half, so the window is
+  not built again whole after landing.
 
 ## Recent Completions (2026-09-24)
 

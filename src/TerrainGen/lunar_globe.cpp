@@ -43,7 +43,9 @@ uniform float uDetailMix;      // 0: none
 uniform vec4  uDetailFrame;    // centre lat, lon (rad); radians to u, to v
 uniform sampler2D uDetailLow;  // it, averaged over cells
 uniform sampler2D uPhotoLow;   // the mosaic, averaged over the same cells
-uniform float uDetailMatch;    // 1: draw it at the photograph's tone
+uniform float uDetailMatch;    // how far toward the photograph's tone: 0 as built .. 1
+uniform float uDetailEdge;     // its edge fades over this fraction of it
+uniform float uPass;           // 0 the globe; 1 only the picture; 2 the tone round it
 #endif
 
 float hash21(vec2 p)
@@ -126,10 +128,22 @@ void main()
     d.y = -d.y;                                  // screen y down, world y up
     float dd = length(d);
 
+    // Two more passes lay a second picture over the globe already drawn
+    // (raylib binds four textures a draw, and the first picture's tone
+    // match takes three of them with the mosaic). Pass 2 multiplies what
+    // is drawn round the picture toward the picture's own tone, as far as
+    // it is not drawn at the photograph's (uDetailMatch); pass 1 lays the
+    // picture, its coverage the alpha. Between them the picture's edge
+    // has the same tone on both sides at any match.
+    float pass = 0.0;
+#ifdef GLSL3
+    pass = uPass;
+#endif
     vec3 space = spaceAt(px);
     if (dd > 1.0 + 2.0 / uRadius)
     {
-        OUT = vec4(space, 1.0);
+        if (pass > 1.5) discard;
+        OUT = vec4(space, (pass > 0.5) ? 0.0 : 1.0);
         return;
     }
 
@@ -144,7 +158,7 @@ void main()
     float lat = asin(clamp(p.y, -1.0, 1.0));
     float lon = atan(p.x, p.z);
     vec2 uv = vec2(lon * 0.15915494 + 0.5, 0.5 - lat * 0.31830989);
-    float g = Albedo(uv, zn);
+    float g = (pass > 0.5) ? 0.0 : Albedo(uv, zn);
 
     // The mosaic is already photographic, so the sun is optional: at
     // mix 0 this is exactly the flat disc the bake produced.
@@ -160,7 +174,11 @@ void main()
     // ball. pow() on a clamped value: zn is 0 exactly at the edge.
     float limb = mix(1.0, pow(max(zn, 0.0001), 0.42), uLimb);
 
-    vec3 base = vec3(g);
+    // The moon is faintly cool -- the photograph is. A picture drawn as
+    // built is not: at full strength it is the window rung's own.
+    const vec3 COOL = vec3(0.985, 0.99, 1.0);
+    vec3 base = vec3(g) * COOL;
+    float cover = 0.0;
 #ifdef GLSL3
     // The deep zoom's ground, where it lies: the same latitude and
     // longitude, put through the window's own projection.
@@ -170,30 +188,51 @@ void main()
         dLon -= 6.2831853 * floor((dLon + 3.14159265) / 6.2831853);
         vec2 duv = vec2(0.5 + dLon * uDetailFrame.z, 0.5 - (lat - uDetailFrame.x) * uDetailFrame.w);
         float edge = min(min(duv.x, 1.0 - duv.x), min(duv.y, 1.0 - duv.y));
+        const vec3 LUMA = vec3(0.299, 0.587, 0.114);
+        if (pass > 1.5)
+        {
+            // The tone pass: out to half the picture's width round it, the
+            // photograph's tone times the ratio at the picture's nearest
+            // cell, blended as 2 x src x dst (so it can brighten too).
+            float w = 1.0 - smoothstep(0.0, 0.5, -edge);
+            if (w <= 0.0) discard;
+            vec2 cuv = clamp(duv, 0.0, 1.0);
+            float dLow = dot(textureLod(uDetailLow, cuv, 0.0).rgb, LUMA);
+            float pLow = textureLod(uPhotoLow, cuv, 0.0).r;
+            float r = clamp(dLow / max(pLow, 0.02), 0.5, 2.0);
+            float f = mix(1.0, mix(r, 1.0, uDetailMatch), w * uDetailMix);
+            OUT = vec4(vec3(0.5 * f), 0.5);
+            return;
+        }
         if (edge > 0.0)
         {
             vec4 dt = textureLod(uDetail, duv, 0.0);
             vec3 ground = dt.rgb;
-            if (uDetailMatch > 0.5)
+            if (uDetailMatch > 0.0)
             {
                 // Its light, at the photograph's tone above the cells'
                 // size and in the photograph's neutral grey.
-                const vec3 LUMA = vec3(0.299, 0.587, 0.114);
                 float dLow = dot(textureLod(uDetailLow, duv, 0.0).rgb, LUMA);
                 float pLow = textureLod(uPhotoLow, duv, 0.0).r;
-                ground = vec3(dot(dt.rgb, LUMA) * pLow / max(dLow, 0.02));
+                vec3 matched = vec3(dot(dt.rgb, LUMA) * pLow / max(dLow, 0.02)) * COOL;
+                ground = mix(dt.rgb, matched, uDetailMatch);
             }
-            base = mix(base, ground, uDetailMix * dt.a * smoothstep(0.0, 0.03, edge));
+            cover = uDetailMix * dt.a * smoothstep(0.0, max(uDetailEdge, 1e-4), edge);
+            base = (pass > 0.5) ? ground : mix(base, ground, cover);
         }
     }
 #endif
 
     vec3 col = base * shade * limb;
-    col *= vec3(0.985, 0.99, 1.0);               // the moon is faintly cool
 
     // One pixel of coverage at the limb, so the silhouette is smooth at
     // any zoom instead of a staircase.
     float aa = 1.0 - smoothstep(1.0 - 1.5 / uRadius, 1.0 + 0.5 / uRadius, dd);
+    if (pass > 0.5)
+    {
+        OUT = vec4(col, cover * aa);
+        return;
+    }
     OUT = vec4(mix(space, col, aa), 1.0);
 }
 )";
@@ -214,6 +253,7 @@ struct Globe
     int locTexSize = -1, locLodBase = -1;
     int locDetail = -1, locDetailMix = -1, locDetailFrame = -1;
     int locDetailLow = -1, locPhotoLow = -1, locDetailMatch = -1;
+    int locDetailEdge = -1, locPass = -1;
 
     // Still until someone asks: a globe that drifts away from the
     // place a player just came back from loses it for them.
@@ -441,6 +481,8 @@ bool Init()
     g.locDetailLow = GetShaderLocation(g.shader, "uDetailLow");
     g.locPhotoLow = GetShaderLocation(g.shader, "uPhotoLow");
     g.locDetailMatch = GetShaderLocation(g.shader, "uDetailMatch");
+    g.locDetailEdge = GetShaderLocation(g.shader, "uDetailEdge");
+    g.locPass = GetShaderLocation(g.shader, "uPass");
 
     g.ok = true;
     return true;
@@ -450,9 +492,10 @@ bool Init()
 
 bool LunarGlobeReady() { return Init(); }
 
-void DrawLunarGlobe(int screenWidth, int screenHeight, const LunarGlobeDetail* detail)
+void DrawLunarGlobe(int screenWidth, int screenHeight, const LunarGlobeDetail* detail,
+                    const LunarGlobeDetail* over)
 {
-    DrawLunarGlobeView(GetOrbitalCamera(), screenWidth, screenHeight, detail);
+    DrawLunarGlobeView(GetOrbitalCamera(), screenWidth, screenHeight, detail, over);
 }
 
 double LunarGlobeTexelKm()
@@ -462,11 +505,14 @@ double LunarGlobeTexelKm()
     return circumferenceKm / width;
 }
 
-void DrawLunarGlobeView(const OrbitalCamera& cam, int screenWidth, int screenHeight,
-                        const LunarGlobeDetail* detail)
+namespace
 {
-    if (!Init()) return;
 
+// One draw of the globe shader: 0 the globe with a picture laid in, 1 that
+// picture alone (its coverage the alpha), 2 the tone round it (multiplied).
+void DrawGlobePass(const OrbitalCamera& cam, int screenWidth, int screenHeight,
+                   const LunarGlobeDetail* detail, int pass)
+{
     float lat0 = (float)(cam.subLatDeg * DEG2RAD);
     float lon0 = (float)(cam.subLonDeg * DEG2RAD);
     float turn[4] = { std::cos(lat0), std::sin(lat0),
@@ -521,16 +567,21 @@ void DrawLunarGlobeView(const OrbitalCamera& cam, int screenWidth, int screenHei
         // With the mosaic these are all four of the extra texture units
         // raylib binds for one draw (RL_DEFAULT_BATCH_MAX_TEXTURE_UNITS):
         // a fifth would be dropped without a word.
-        float match = (detail->low.id != 0 && detail->photoLow.id != 0
-                       && g.locDetailLow >= 0 && g.locPhotoLow >= 0) ? 1.0f : 0.0f;
-        if (match > 0.0f)
+        const bool lows = detail->low.id != 0 && detail->photoLow.id != 0
+                       && g.locDetailLow >= 0 && g.locPhotoLow >= 0;
+        float match = lows ? std::clamp(detail->match, 0.0f, 1.0f) : 0.0f;
+        if (lows)
         {
             SetShaderValueTexture(g.shader, g.locDetailLow, detail->low);
             SetShaderValueTexture(g.shader, g.locPhotoLow, detail->photoLow);
         }
         if (g.locDetailMatch >= 0) SetShaderValue(g.shader, g.locDetailMatch, &match, SHADER_UNIFORM_FLOAT);
+        float edge = std::clamp(detail->edge, 0.0f, 0.5f);
+        if (g.locDetailEdge >= 0) SetShaderValue(g.shader, g.locDetailEdge, &edge, SHADER_UNIFORM_FLOAT);
     }
     if (g.locDetailMix >= 0) SetShaderValue(g.shader, g.locDetailMix, &detailMix, SHADER_UNIFORM_FLOAT);
+    float passNo = (float)pass;
+    if (g.locPass >= 0) SetShaderValue(g.shader, g.locPass, &passNo, SHADER_UNIFORM_FLOAT);
 
     // Through a 1x1 texture, not DrawRectangle: a plain rectangle is
     // textured from a few texels of the font atlas, so fragTexCoord
@@ -538,7 +589,31 @@ void DrawLunarGlobeView(const OrbitalCamera& cam, int screenWidth, int screenHei
     DrawTexturePro(g.white, Rectangle{0, 0, 1, 1},
                    Rectangle{0, 0, (float)screenWidth, (float)screenHeight},
                    Vector2{0, 0}, 0.0f, WHITE);
+    // Ending the shader draws the batch: a second pass sets its uniforms
+    // only after this one is on screen.
     EndShaderMode();
+}
+
+} // namespace
+
+void DrawLunarGlobeView(const OrbitalCamera& cam, int screenWidth, int screenHeight,
+                        const LunarGlobeDetail* detail, const LunarGlobeDetail* over)
+{
+    if (!Init()) return;
+    DrawGlobePass(cam, screenWidth, screenHeight, detail, 0);
+    if (!over || over->texture.id == 0 || g.locPass < 0) return;
+    if (over->match < 1.0f && over->tone > 0.0f && over->low.id != 0 && over->photoLow.id != 0)
+    {
+        // 2 x src x dst: the tone pass writes half the factor.
+        LunarGlobeDetail tone = *over;
+        tone.mix = over->tone;
+        rlSetBlendFactors(RL_DST_COLOR, RL_SRC_COLOR, RL_FUNC_ADD);
+        BeginBlendMode(BLEND_CUSTOM);
+        DrawGlobePass(cam, screenWidth, screenHeight, &tone, 2);
+        EndBlendMode();
+    }
+    if (over->mix > 0.0f)
+        DrawGlobePass(cam, screenWidth, screenHeight, over, 1);
 }
 
 bool UpdateLunarGlobeInput(int screenWidth, int screenHeight, float dtSeconds)

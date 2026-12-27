@@ -158,7 +158,8 @@ public:
     // 1 = leaving the globe (the orbital camera is driven directly),
     // 2 = diving into the cursor on a window rung,
     // 3 = flying back up out of the rung just left (Esc): the dive run
-    //     backwards, on the rung it lands on.
+    //     backwards, on the rung it lands on,
+    // 4 = flying back out of the district to the globe (Esc).
     int FlightKind() const { return flight.kind; }
     float FlightT() const { return flight.t; }
     // For kind 2: how far past the rung's window the camera has pushed
@@ -175,6 +176,23 @@ public:
     float FlightProgress() const { return SurveyDiveProgressAt(FlightPath(), flight.zoomK); }
     // Counts the flights begun, so a drawer can tell a new one.
     int FlightSerial() const { return flightSerial; }
+    // Kinds 1 and 4: the globe's camera this frame. Unlike the orbital
+    // camera it is not held to ORBITAL_ZOOM_MAX, so the flight meets the
+    // district at the district's own scale on any screen.
+    void FlightGlobeView(double* subLatDeg, double* subLonDeg, double* zoom) const
+    {
+        *subLatDeg = flight.gLat;
+        *subLonDeg = flight.gLon;
+        *zoom = flight.gZoom;
+    }
+    // Kinds 1 and 4: the district the flight lands on or leaves, and (4)
+    // the zoom it was left at. False for the other kinds.
+    bool FlightDistrict(SurveyCursor* out, float* zoomK) const;
+    // Kinds 1 and 4: the globe's zoom at which the district is drawn.
+    double FlightDistrictGlobeZoom() const
+    {
+        return (flight.kind == 4) ? flight.fromGZoom : flight.toGZoom;
+    }
     // The dive a click would fly from here, now: on a window rung above
     // the site, still, not dragged. False anywhere else.
     bool NextDivePath(SurveyDivePath* out) const;
@@ -199,6 +217,9 @@ private:
         double toLat = 0.0, toLon = 0.0;
         double fromLat = 0.0, fromLon = 0.0;
         double fromGZoom = 1.0, toGZoom = 1.0;
+        double gLat = 0.0, gLon = 0.0, gZoom = 1.0;    // kinds 1 and 4, this frame
+        // kind 4
+        SurveyCursor left;                  // the district left, as it was
         // kind 2
         float ratio = 1.0f;                 // fromSpan / toSpan
         double targetXKm = 0.0, targetYKm = 0.0;
@@ -214,6 +235,8 @@ private:
     void BeginDescentZoom(double targetXKm, double targetYKm,
                           double fromSpanKm, double toSpanKm);
     void BeginAscentZoom(float fromZoomK, double fromXKm, double fromYKm);
+    void BeginGlobeAscent(const SurveyCursor& left, float leftZoomK,
+                          double viewLat, double viewLon);
     void AdvanceFlight(float dt);
     void LandFlight();
     void ArriveAtRung();
@@ -255,6 +278,7 @@ private:
     Flight flight;
     int flightSerial = 0;
     bool ascentFlies = false;
+    int lastScreenW = 0, lastScreenH = 0;      // Update's, for the flights Commit begins
     bool landed = false;
     bool rungChanged = false;
 

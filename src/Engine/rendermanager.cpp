@@ -122,11 +122,11 @@ bool ReliefPendingAfterBuild(const RenderManager::TerrainKey& key, const LunarPo
 // tools/lunarmap/web_site_level_test.mjs reads, so a build path that does
 // not print it is a build path the test cannot see.
 void LogTerrainBuilt(const RenderManager::TerrainKey& key, const LunarPoint& p,
-                     int res, bool gpu, double ms)
+                     int res, bool gpu, double ms, double reliefKm = 0.0)
 {
     const bool regolith = IsSubFloorEnabled() && (!gpu || TerrainGpuCanSubFloor());
     const bool relief = ReliefEligible(key)
-        && ReliefWindowCovered(p.latDeg, p.lonDeg, ReliefExtentKm(key));
+        && ReliefWindowCovered(p.latDeg, p.lonDeg, reliefKm > 0.0 ? reliefKm : ReliefExtentKm(key));
     if (gpu && SurfaceWindow(key))
         TraceLog(LOG_INFO, "TERRAIN: %.1f km window at %d px, GPU, one surface%s, %.0f ms",
                  key.spanTenths / 10.0, res, relief ? " on real relief" : " on LOLA", ms);
@@ -528,6 +528,7 @@ void RenderManager::DrawColonyView(Camera2D camera, Colony* colony, Planet* plan
     if (!skirtPieces.empty()) ReleaseSkirt();
     if (globeShown.target.id != 0 || globeBuilding.target.id != 0) ReleaseGlobeDetail();
     if (!dive.pictures.empty()) ReleaseDive();
+    if (landing.canvas.n > 0 || landing.toneAt >= 0.0) ReleaseGlobeLanding();
 
     // Start drawing with camera transformation
     BeginMode2D(camera);
@@ -817,6 +818,7 @@ void RenderManager::UnloadTerrainLevels()
     ReleaseSkirt();
     ReleaseGlobeDetail();
     ReleaseDive();
+    ReleaseGlobeLanding();
     UnloadTerrainGpu();
 
     for (int i = 0; i < 3; i++) terrainLevels[i] = {0};
@@ -1001,7 +1003,8 @@ void RenderManager::UploadReadyTerrain()
 // instead of building it. Logged as any other build (the browser check
 // reads the line).
 void RenderManager::AdoptTerrainWindow(const LunarPoint& point, float spanKm,
-                                       RenderTexture2D target, bool reliefPending, double ms)
+                                       RenderTexture2D target, bool reliefPending, double ms,
+                                       double reliefKm)
 {
     TerrainKey key = MakeTerrainKey(point, spanKm);
     if (target.id == 0) return;
@@ -1024,7 +1027,7 @@ void RenderManager::AdoptTerrainWindow(const LunarPoint& point, float spanKm,
     e.lastUsed = ++terrainClock;
     e.valid = true;
     e.reliefPending = reliefPending;
-    LogTerrainBuilt(key, point, target.texture.width, true, ms);
+    LogTerrainBuilt(key, point, target.texture.width, true, ms, reliefKm);
 }
 
 // Queue a place's chain for the frames ahead. The sects of the colony

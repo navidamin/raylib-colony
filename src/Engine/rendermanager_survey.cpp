@@ -441,6 +441,7 @@ void RenderManager::SurveyDrawGlobeRung(const SiteSelectionController& ctl,
 {
     ClearBackground(SV_SPACE);
     if (dive.planned) ReleaseDive();
+    if (landing.serial >= 0 && (landing.canvas.n > 0 || landing.toneAt >= 0.0)) ReleaseGlobeLanding();
     if (LunarGlobeReady())
     {
         UpdateGlobeDetail(w, h);
@@ -509,6 +510,8 @@ void RenderManager::SurveyDrawWindowRung(const SiteSelectionController& ctl,
     ClearBackground(BLACK);
     if (globeShown.target.id != 0 || globeBuilding.target.id != 0) ReleaseGlobeDetail();
     if (dive.flying) LandDive(ctl);
+    if (landing.active) LandGlobeLanding(ctl);
+    else if (landing.toneAt >= 0.0) ReleaseGlobeLanding();
     const SurveyCursor* c = ctl.Cursor();
     const SurveyViewport& vp = ctl.Viewport();
     const SurveyLevelDef* ladder = GetSurveyLadder();
@@ -884,31 +887,40 @@ void RenderManager::ReleaseGlobeDetail()
 // (raylib's ES2 build on WebGL2 makes none for any other size).
 void RenderManager::MatchGlobeDetail(GlobeDetail& d)
 {
+    ToneMatch(d.target.texture, d.latDeg, d.lonDeg, d.widthKm, d.heightKm, &d.low, &d.photoLow);
+}
+
+bool RenderManager::ToneMatch(Texture2D picture, double latDeg, double lonDeg,
+                              double widthKm, double heightKm,
+                              RenderTexture2D* lowOut, Texture2D* photoLowOut)
+{
     const int HALVINGS = 5;                  // cells of 32 texels: ~16 km at x8
-    const int cw = d.target.texture.width >> HALVINGS, ch = d.target.texture.height >> HALVINGS;
-    if (cw < 1 || ch < 1) return;
-    RenderTexture2D src = d.target;
+    const int cw = picture.width >> HALVINGS, ch = picture.height >> HALVINGS;
+    if (cw < 1 || ch < 1 || picture.id == 0) return false;
+    Texture2D src = picture;
+    RenderTexture2D owned = {};
     for (int k = 0; k < HALVINGS; k++)
     {
-        const int hw = src.texture.width / 2, hh = src.texture.height / 2;
+        const int hw = src.width / 2, hh = src.height / 2;
         RenderTexture2D half = LoadRenderTexture(hw, hh);
         if (half.id == 0) break;
-        SetTextureFilter(src.texture, TEXTURE_FILTER_BILINEAR);
+        SetTextureFilter(src, TEXTURE_FILTER_BILINEAR);
         BeginTextureMode(half);
         ClearBackground(BLANK);
-        DrawTexturePro(src.texture, Rectangle{ 0, 0, (float)src.texture.width, -(float)src.texture.height },
+        DrawTexturePro(src, Rectangle{ 0, 0, (float)src.width, -(float)src.height },
                        Rectangle{ 0, 0, (float)hw, (float)hh }, Vector2{ 0, 0 }, 0.0f, WHITE);
         EndTextureMode();
-        if (src.id != d.target.id) UnloadRenderTexture(src);
-        src = half;
+        if (owned.id != 0) UnloadRenderTexture(owned);
+        owned = half;
+        src = half.texture;
     }
-    if (src.id == d.target.id || src.texture.width != cw || src.texture.height != ch)
+    if (owned.id == 0 || src.width != cw || src.height != ch)
     {
-        if (src.id != d.target.id) UnloadRenderTexture(src);
-        return;
+        if (owned.id != 0) UnloadRenderTexture(owned);
+        return false;
     }
-    SetTextureFilter(src.texture, TEXTURE_FILTER_BILINEAR);
-    SetTextureWrap(src.texture, TEXTURE_WRAP_CLAMP);
+    SetTextureFilter(owned.texture, TEXTURE_FILTER_BILINEAR);
+    SetTextureWrap(owned.texture, TEXTURE_WRAP_CLAMP);
 
     // The mosaic over the same cells, from the decode the globe's own
     // texture is: 8x8 bilinear taps a cell, row 0 the north, as the
@@ -917,10 +929,10 @@ void RenderManager::MatchGlobeDetail(GlobeDetail& d)
     int ww = 0, wh = 0;
     if (!TerrainWacGrey(&wac, &ww, &wh) || !wac)
     {
-        UnloadRenderTexture(src);
-        return;
+        UnloadRenderTexture(owned);
+        return false;
     }
-    const double cosLat = std::max(0.05, std::cos(d.latDeg * DEG2RAD));
+    const double cosLat = std::max(0.05, std::cos(latDeg * DEG2RAD));
     auto at = [&](int x, int y)
     {
         x = ((x % ww) + ww) % ww;
@@ -939,14 +951,14 @@ void RenderManager::MatchGlobeDetail(GlobeDetail& d)
             for (int ty = 0; ty < TAPS; ty++)
             {
                 const double v = (r + (ty + 0.5) / TAPS) / ch;
-                const double lat = d.latDeg + (0.5 - v) * d.heightKm / MOON_KM_PER_DEG;
+                const double lat = latDeg + (0.5 - v) * heightKm / MOON_KM_PER_DEG;
                 const double fy = (90.0 - lat) / 180.0 * wh - 0.5;
                 const int y0 = (int)std::floor(fy);
                 const double sy = fy - y0;
                 for (int tx = 0; tx < TAPS; tx++)
                 {
                     const double u = (c + (tx + 0.5) / TAPS) / cw;
-                    const double lon = d.lonDeg + (u - 0.5) * d.widthKm / (MOON_KM_PER_DEG * cosLat);
+                    const double lon = lonDeg + (u - 0.5) * widthKm / (MOON_KM_PER_DEG * cosLat);
                     const double fx = (lon + 180.0) / 360.0 * ww - 0.5;
                     const int x0 = (int)std::floor(fx);
                     const double sx = fx - x0;
@@ -957,11 +969,12 @@ void RenderManager::MatchGlobeDetail(GlobeDetail& d)
             out[(size_t)r * cw + c] = (unsigned char)std::clamp(std::lround(sum / (TAPS * TAPS)), 0L, 255L);
         }
     }
-    d.photoLow = LoadTextureFromImage(img);
+    *photoLowOut = LoadTextureFromImage(img);
     UnloadImage(img);
-    SetTextureFilter(d.photoLow, TEXTURE_FILTER_BILINEAR);
-    SetTextureWrap(d.photoLow, TEXTURE_WRAP_CLAMP);
-    d.low = src;
+    SetTextureFilter(*photoLowOut, TEXTURE_FILTER_BILINEAR);
+    SetTextureWrap(*photoLowOut, TEXTURE_WRAP_CLAMP);
+    *lowOut = owned;
+    return true;
 }
 
 // Watch the globe; once it has been still for a moment at a zoom past the
@@ -1230,9 +1243,14 @@ void RenderManager::StartSurfaceCanvas(SurfaceCanvas& c, double latDeg, double l
     c.spanKm = spanKm;
     c.n = std::max(1, n);
     c.pieceRes = std::max(64, (res + 8 * c.n - 1) / (8 * c.n) * 8);
-    // Each piece reads half as much again round itself (shadows, the
-    // edge's shading): the outer ones reach a quarter piece past the side.
-    ReliefPrefetch(latDeg, lonDeg, spanKm * (1.0 + 0.5 / c.n), scaleLatDeg);
+    ReliefPrefetch(latDeg, lonDeg, SurfaceCanvasReliefKm(c), scaleLatDeg);
+}
+
+// Each piece reads half as much again round itself (shadows, the edge's
+// shading): the outer ones reach a quarter piece past the side.
+double RenderManager::SurfaceCanvasReliefKm(const SurfaceCanvas& c)
+{
+    return c.spanKm * (1.0 + 0.5 / std::max(1, c.n));
 }
 
 // The next piece, into the canvas with north at v = 0 as the window chains
@@ -1639,7 +1657,7 @@ void RenderManager::LandDive(const SiteSelectionController& ctl)
         here2.latDeg = c->windowLatDeg;
         here2.lonDeg = c->windowLonDeg;
         AdoptTerrainWindow(here2, dive.siteSpanKm, p.canvas.target, p.canvas.reliefPending,
-                           p.canvas.buildMs);
+                           p.canvas.buildMs, SurfaceCanvasReliefKm(p.canvas));
         p.canvas.target = RenderTexture2D{};
         break;
     }
@@ -1673,6 +1691,225 @@ void RenderManager::ReleaseDive()
     dive.kept = false;
 }
 
+// ---------------------------------------------------------------------------
+// The flights between the globe and a district (rendermanager.h
+// GlobeLanding): the district's own window, laid into the globe where it
+// lies once its texels are half a screen pixel, opaque from 0.8 -- the
+// last octave or so of the zoom. The surface is not the photograph's tone
+// (it is lit by one sun, the photograph by many), so as the camera nears
+// the district the picture goes from the photograph's tone to its own, and
+// the globe round it goes the other way, the two meeting at the picture's
+// edge at every step (lunar_globe.cpp, the tone pass). The edge feathers
+// as it comes in and closes as the claim lands, so the last frame is the
+// district's picture and the landing swaps nothing.
+
+namespace
+{
+// The globe's zoom, as a fraction of the district's, over which the
+// picture goes from the photograph's tone to its own: the last two octaves.
+const double LANDING_TONE_FROM = 0.25;
+} // namespace
+
+// The tone of what is to be laid in, and the photograph's, once.
+void RenderManager::LandingTone(GlobeLanding& l, Texture2D picture)
+{
+    if (l.toneAt >= 0.0) return;
+    l.toneAt = GetTime();
+    if (!ToneMatch(picture, l.latDeg, l.lonDeg, l.spanKm, l.spanKm,
+                                  &l.low, &l.photoLow))
+        TraceLog(LOG_WARNING, "TERRAIN: claim: no tone match; the picture keeps its own");
+}
+
+void RenderManager::UpdateGlobeLanding(const SiteSelectionController& ctl, int w, int h)
+{
+    const int kind = ctl.FlightKind();
+    if (kind != 1 && kind != 4) return;
+    if (ctl.FlightSerial() == landing.serial)
+    {
+        // A piece a frame, while the globe turns and zooms in -- once the
+        // relief is in, if it comes in the first half of the flight (in a
+        // browser it is fetched): built before it, the window would be
+        // built again when it comes, whole, after the landing.
+        SurfaceCanvas& cv = landing.canvas;
+        const bool reliefWait = landing.active && !cv.Ready() && ctl.FlightT() < 0.5f
+            && !ReliefWindowSettled(cv.latDeg, cv.lonDeg, SurfaceCanvasReliefKm(cv),
+                                    cv.scaleLatDeg);
+        if (reliefWait) return;
+        if (landing.active && !landing.canvas.Ready() && !StepSurfaceCanvas(landing.canvas))
+        {
+            TraceLog(LOG_WARNING, "TERRAIN: claim: the surface did not build; none from now on");
+            g_diveFailed = true;
+            ReleaseGlobeLanding();
+        }
+        else if (landing.active && landing.canvas.Ready())
+        {
+            LandingTone(landing, landing.canvas.target.texture);
+        }
+        return;
+    }
+    ReleaseGlobeLanding();
+    landing.serial = ctl.FlightSerial();
+    landing.spanKm = 0.0f;
+    SurveyCursor d;
+    float zoomK = 1.0f;
+    if (!ctl.FlightDistrict(&d, &zoomK)) return;
+    landing.latDeg = d.windowLatDeg;
+    landing.lonDeg = d.windowLonDeg;
+    landing.startedAt = GetTime();
+    LunarPoint centre;
+    centre.latDeg = d.windowLatDeg;
+    centre.lonDeg = d.windowLonDeg;
+    if (kind == 4)
+    {
+        // The picture the district drew as it was left: zoomed out, the
+        // wider window (SurveyDrawGround), if it got built.
+        landing.spanKm = WindowTextureSpanKm(d.windowSpanKm);
+        if (zoomK < 1.0f - 1e-4f)
+        {
+            const double zoomMin = SurveyZoomMin(d.level);
+            const float wide = (zoomMin > 0.0 && zoomMin < 1.0)
+                             ? WindowTextureSpanKm(d.windowSpanKm / zoomMin) : landing.spanKm;
+            if (CachedTerrainWindow(centre, wide)) landing.spanKm = wide;
+        }
+        const Texture2D* tex = CachedTerrainWindow(centre, landing.spanKm);
+        if (tex) LandingTone(landing, *tex);
+        TraceLog(LOG_INFO, "TERRAIN: out to the globe, %s", !tex ? "the district's window was gone"
+                 : landing.low.id != 0 ? "the district's window fading into it"
+                 : "the district's window fading into it, not tone-matched");
+        return;
+    }
+    landing.spanKm = WindowTextureSpanKm(d.windowSpanKm);
+    if (const Texture2D* tex = CachedTerrainWindow(centre, landing.spanKm))
+    {
+        LandingTone(landing, *tex);
+        return;
+    }
+    if (!DiveStreams() || std::fabs(d.windowLatDeg) > 84.0)
+        return;
+    StartSurfaceCanvas(landing.canvas, d.windowLatDeg, d.windowLonDeg, landing.spanKm,
+                       TerrainGpuWindowRes(w), 3, d.windowLatDeg);
+    landing.active = true;
+    (void)h;
+}
+
+bool RenderManager::GlobeLandingDetail(const SiteSelectionController& ctl, int w, int h,
+                                       LunarGlobeDetail* out)
+{
+    const int kind = ctl.FlightKind();
+    if ((kind != 1 && kind != 4) || landing.serial != ctl.FlightSerial()
+        || landing.spanKm <= 0.0f)
+        return false;
+    const Texture2D* tex = nullptr;
+    double fade = 1.0;
+    if (landing.canvas.n > 0)
+    {
+        if (!landing.canvas.Ready()) return false;
+        tex = &landing.canvas.target.texture;
+        fade = std::clamp((GetTime() - landing.canvas.readyAt) / DIVE_FADE_S, 0.0, 1.0);
+    }
+    else
+    {
+        LunarPoint centre;
+        centre.latDeg = landing.latDeg;
+        centre.lonDeg = landing.lonDeg;
+        tex = CachedTerrainWindow(centre, landing.spanKm);
+        if (!tex || tex->id == 0) return false;
+        // Built by the cache in flight (the chain's ground, on the CPU
+        // path): it fades in from when it arrived.
+        if (landing.toneAt < 0.0)
+        {
+            LandingTone(landing, *tex);
+            landing.lateAt = landing.toneAt;
+        }
+        if (landing.lateAt >= 0.0)
+            fade = std::clamp((GetTime() - landing.lateAt) / DIVE_FADE_S, 0.0, 1.0);
+    }
+    if (!tex || tex->id == 0 || tex->height <= 0) return false;
+    double lat = 0.0, lon = 0.0, zoom = 1.0;
+    ctl.FlightGlobeView(&lat, &lon, &zoom);
+    const double m = landing.spanKm / tex->height / GlobeKmPerPx(zoom, w, h);
+    // How near the district's own scale the camera is: 1 there.
+    const double q = std::min(1.0, zoom / std::max(1e-6, ctl.FlightDistrictGlobeZoom()));
+    const bool toned = landing.low.id != 0 && landing.photoLow.id != 0;
+    out->texture = *tex;
+    out->low = toned ? landing.low.texture : Texture2D{};
+    out->photoLow = toned ? landing.photoLow : Texture2D{};
+    out->latDeg = landing.latDeg;
+    out->lonDeg = landing.lonDeg;
+    out->widthKm = landing.spanKm;
+    out->heightKm = landing.spanKm;
+    out->scaleLatDeg = landing.latDeg;
+    out->mix = (float)(SmoothStep(0.5, 0.8, m) * fade);
+    out->edge = (float)(0.03 * (1.0 - SmoothStep(0.8, 1.0, q)));
+    out->match = (float)(1.0 - SmoothStep(LANDING_TONE_FROM, 1.0, q));
+    out->tone = toned ? (float)fade : 0.0f;
+    return out->mix > 0.0f || out->tone > 0.0f;
+}
+
+// Landed on the district: the window, finished now if the flight was too
+// short for it, goes into the cache under the rung's own key, so the rung
+// binds it this frame.
+void RenderManager::LandGlobeLanding(const SiteSelectionController& ctl)
+{
+    const SurveyCursor* c = ctl.Cursor();
+    SurfaceCanvas& cv = landing.canvas;
+    const int before = cv.next;
+    const double t0 = GetTime();
+    std::string landed;
+    const bool here = c && ctl.Level() == 1
+        && std::fabs(c->windowLatDeg - landing.latDeg) < 1e-6
+        && std::fabs(std::remainder(c->windowLonDeg - landing.lonDeg, 360.0)) < 1e-6
+        && WindowTextureSpanKm(c->windowSpanKm) == landing.spanKm;
+    if (!here)
+    {
+        landed = "landed elsewhere";
+    }
+    else
+    {
+        while (!cv.Ready())
+        {
+            if (!StepSurfaceCanvas(cv))
+            {
+                g_diveFailed = true;
+                break;
+            }
+        }
+        if (!cv.Ready())
+        {
+            landed = "the surface failed";
+        }
+        else
+        {
+            landed = (cv.next > before)
+                   ? std::string(TextFormat("%d pieces finished on landing in %.0f ms",
+                                            cv.next - before, (GetTime() - t0) * 1000.0))
+                   : std::string("all of it built in flight");
+            LunarPoint point;
+            point.latDeg = c->windowLatDeg;
+            point.lonDeg = c->windowLonDeg;
+            AdoptTerrainWindow(point, landing.spanKm, cv.target, cv.reliefPending, cv.buildMs,
+                               SurfaceCanvasReliefKm(cv));
+            cv.target = RenderTexture2D{};
+        }
+    }
+    TraceLog(LOG_INFO, "TERRAIN: claim, the district's window in %d pieces, %.0f ms of work, "
+             "longest piece %.0f ms, flight %.2f s; %s", cv.n * cv.n, cv.buildMs, cv.longestMs,
+             GetTime() - landing.startedAt, landed.c_str());
+    ReleaseGlobeLanding();
+}
+
+void RenderManager::ReleaseGlobeLanding()
+{
+    FreeSurfaceCanvas(landing.canvas);
+    if (landing.low.id != 0) UnloadRenderTexture(landing.low);
+    if (landing.photoLow.id != 0) UnloadTexture(landing.photoLow);
+    landing.low = RenderTexture2D{};
+    landing.photoLow = Texture2D{};
+    landing.toneAt = -1.0;
+    landing.lateAt = -1.0;
+    landing.active = false;
+}
+
 // While the ground is dragged, the picture built for the window slides
 // with it, and the edge it uncovers shows the globe beneath: the mosaic
 // the ground was made from, turned to the middle of the screen at the
@@ -1697,18 +1934,29 @@ void RenderManager::SurveyDrawFlight(const SiteSelectionController& ctl,
                                      std::vector<Colony*>& colonies, const Colony* current,
                                      int w, int h)
 {
-    if (ctl.FlightKind() == 1)
+    if (ctl.FlightKind() == 1 || ctl.FlightKind() == 4)
     {
         ClearBackground(SV_SPACE);
+        UpdateGlobeLanding(ctl, w, h);
+        OrbitalCamera cam;
+        ctl.FlightGlobeView(&cam.subLatDeg, &cam.subLonDeg, &cam.zoom);
         if (LunarGlobeReady())
         {
             // The deep zoom's ground stays where it lies as the camera
-            // dives: drawn, not rebuilt.
-            LunarGlobeDetail detail;
-            DrawLunarGlobe(w, h, CurrentGlobeDetail(w, h, &detail) ? &detail : nullptr);
+            // dives: drawn, not rebuilt. Over it, the district's.
+            LunarGlobeDetail detail, district;
+            const bool deep = CurrentGlobeDetail(w, h, &detail);
+            const bool lay = GlobeLandingDetail(ctl, w, h, &district);
+            DrawLunarGlobeView(cam, w, h, deep ? &detail : nullptr, lay ? &district : nullptr);
         }
-        int hoverIndex = 0;
-        SurveyDrawGlobeMarkers(colonies, current, Vector2{ -1000.0f, -1000.0f }, w, h, &hoverIndex);
+        // The markers follow the orbital camera, which stops at
+        // ORBITAL_ZOOM_MAX; past it they would slide.
+        if (cam.zoom <= ORBITAL_ZOOM_MAX)
+        {
+            int hoverIndex = 0;
+            SurveyDrawGlobeMarkers(colonies, current, Vector2{ -1000.0f, -1000.0f }, w, h,
+                                   &hoverIndex);
+        }
     }
     else
     {
@@ -1737,7 +1985,7 @@ void RenderManager::SurveyDrawFlight(const SiteSelectionController& ctl,
     int sh = SURVEY_STRIP_H, y = h - sh;
     DrawRectangle(0, y, w, sh, SV_CARD_BG);
     DrawRectangle(0, y, w, 1, SV_STRIP_LINE);
-    SvText(ctl.FlightKind() == 3 ? "Ascending..." : "Descending...", 16, y + 12, 16, SV_HINT);
+    SvText(ctl.FlightKind() >= 3 ? "Ascending..." : "Descending...", 16, y + 12, 16, SV_HINT);
 }
 
 // ---------------------------------------------------------------------------
