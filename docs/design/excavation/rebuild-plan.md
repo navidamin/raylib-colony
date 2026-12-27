@@ -29,7 +29,7 @@ Two systems live side by side, and only one of them is doing any work.
 | | Status | Evidence |
 |---|---|---|
 | `src/Excavation/` (5 sources, `SiteView`/`EstimateEngine`/`DigEngine`/`AutoPilot`/`ExcavationSystem`) | **LIVE** | in `COLONY_CORE_SOURCES`; `Unit::ProcessExtraction` calls `Dig()` every tick (`unit.cpp:1387`) |
-| `DrawExcavationPanel` (~480 lines, `rendermanager.cpp:4664-5146`) | **LIVE** | dispatched at `rendermanager.cpp:2020` |
+| `DrawExcavationPanel` (~480 lines, `rendermanager.cpp:4664-5146`) | **RETIRED** — the pit console replaced it ([graveyard](../graveyard/excavation-shaft-panel.md)) | — |
 | `Unit::Excavator` struct + its four accessors | **DEAD as a model, LIVE as a counter** | `GetExcavators`/`MoveExcavator`/`SetExcavatorDepth`/`SetExcavatorRate` have **zero callers**; the vector survives only to be counted for energy (`unit.cpp:1154-1165`) and machine count (`1368-1373`) |
 
 Because `SetExcavatorDepth` is never called, `Excavator::depth` is permanently
@@ -261,6 +261,14 @@ instead by proving the *diff* was identifier-only: 164 lines each way, every one
 differing only by the map.
 
 ### Phase 4 — sinking becomes an action
+
+> **Superseded by the pit.** The player chose direction A, "pit in the block",
+> over B (a shaft and levels). Depth is now paid for by planning a pit deep
+> enough, whose benches step in, rather than by sinking a shaft. The panel and
+> its shaft dock are in the graveyard
+> ([`../graveyard/excavation-shaft-panel.md`](../graveyard/excavation-shaft-panel.md)).
+> See [pit-console.md](pit-console.md). What follows is the shaft plan as it
+> was written.
 
 Today `selectedDepth` is a radio button gated by tier. That is the placeholder
 the access design was always going to replace.

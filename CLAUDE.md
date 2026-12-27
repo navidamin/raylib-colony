@@ -204,7 +204,7 @@ Units have a modular upgrade system where each unit type has specialized named m
 
 **Extraction unit modules** (5 specialized):
 1. **Prospecting** - LIBS scanning, site marking, scan history (`ScanResult` struct), survey progress (0-100%)
-2. **Excavation** - Targeted digging on prospecting's 32×32 lattice (`PROSPECTING_GRID_SIZE`) (`src/Excavation/`): pick a spot and depth, a machine, a target resource and a pace; what comes up is a composition, so a blunt or hurried machine brings more waste. See `docs/design/excavation/`
+2. **Excavation** - Pits on prospecting's 32×32 lattice (`PROSPECTING_GRID_SIZE`) (`src/Excavation/`, console in `src/ui/exc_dash.c`): draw a footprint on the survey block, pull down for a floor, read ore against waste and how much of it is only inferred, then cut it bench by bench with a machine, a target and a pace. What comes up is a composition, so a blunt or hurried machine brings more waste. Between pits the automation level works the unit (MANUAL waits). See `docs/design/excavation/pit-console.md`
 3. **Beneficiation** - Separation chain (`SeparationNode` structs: SIZE_SORT, MAGNETIC, ELECTROSTATIC, THERMAL, MRE, DIRECT_OUTPUT)
 4. **Operations** - Efficiency modifier (tier 0=0.85 penalty, tier 3=1.2 bonus)
 5. **Directives** - Autonomous control (PRIORITIZE, MAXIMIZE, CONSERVE, EXPLORATION_MODE, EMERGENCY_HARVEST, THERMAL_SYNC)
@@ -485,7 +485,7 @@ Module-specific design planning lives in `docs/design/<module-name>/`. Each modu
 |--------|-----------------|-----------------|
 | **Subsurface** | `docs/design/subsurface/README.md` | **Read first** when touching resource generation, or anything both extraction modules read |
 | Prospecting | `docs/design/prospecting/README.md` | Working on prospecting methods in `unit.cpp`, `DrawProspectingPanel` in `rendermanager.cpp`, or prospecting input handling |
-| Excavation | `docs/design/excavation/README.md` | Working on excavator handling or `ProcessExtraction()` Stage 1 in `unit.cpp`, the excavation panel in `rendermanager.cpp`, or excavation input handling |
+| Excavation | `docs/design/excavation/README.md` | Working on excavator handling or `ProcessExtraction()` Stage 1 in `unit.cpp`, `src/Excavation/`, the excavation console (`src/ui/exc_dash.c`, `exc_column.c`, `FeedExcavationConsole`), or excavation input handling |
 | Graphics (Dark Plating) | `docs/design/graphics/README.md` | Drawing or restyling **any code-drawn graphic** — hero visuals, canvas prototypes, animated rigs, icons, particles. The style guide is a living document: adding a new graphical component includes extending it (see its Rule) |
 | **Graveyard** | `docs/design/graveyard/README.md` | **Removing** anything that was once reachable in the game. Read its Rule before deleting |
 | Sect View | `docs/design/sect-view/README.md` | Working on `Sect::DrawInSectView` and its visual helpers in `sect.cpp`, `DrawSectView` in `rendermanager.cpp`, or sect view input handling |

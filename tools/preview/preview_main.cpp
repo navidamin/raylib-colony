@@ -25,6 +25,8 @@
 #include "game_enums.h"
 #include "rock_texture.h"
 #include "dash_knowledge.h"
+#include "excavation_system.h"
+#include "excavation_constants.h"
 
 #include <algorithm>
 #include <chrono>
@@ -60,6 +62,15 @@ struct PreviewOptions
     std::string tool;            // survey rack: which bay is selected
     bool resourceOverlay = false;
     int mouseX = -1, mouseY = -1;          // >0 = time this many frames, print ms/frame
+    // excavation console: a pit (x0, y0, x1, y1, benches), what to do with
+    // it, and how far to dig; or a plan half drawn (span / depth)
+    int pit[5] = {-1, -1, -1, -1, 0};
+    std::string cut = "planned";   // planned | cutting | paused | done
+    float digDays = 0.0f;          // game days to dig before the frame
+    std::string gesture;           // span | depth: the pit's corners, mid-draw
+    std::string col;             // excavation: hold the column on "dig" or "plan"
+    int ai = -1;                 // excavation: the automation level, 0..3
+    float yaw = -999.0f;           // the block's turn, radians
     std::string outPath = "preview.png";
 
     // View mode (--view): empty means panel mode
@@ -231,6 +242,36 @@ static bool ParseArgs(int argc, char** argv, PreviewOptions& options)
                 options.cellX = TextToInteger(value.substr(0, sep).c_str());
                 options.cellY = TextToInteger(value.substr(sep + 1).c_str());
             }
+        }
+        else if (arg == "--pit" && hasNext)
+        {
+            if (sscanf(argv[++i], "%d,%d,%d,%d,%d", &options.pit[0], &options.pit[1],
+                       &options.pit[2], &options.pit[3], &options.pit[4]) != 5)
+                options.pit[4] = 0;
+        }
+        else if (arg == "--cut" && hasNext)
+        {
+            options.cut = argv[++i];
+        }
+        else if (arg == "--dig-days" && hasNext)
+        {
+            options.digDays = static_cast<float>(atof(argv[++i]));
+        }
+        else if (arg == "--gesture" && hasNext)
+        {
+            options.gesture = argv[++i];
+        }
+        else if (arg == "--col" && hasNext)
+        {
+            options.col = argv[++i];
+        }
+        else if (arg == "--ai" && hasNext)
+        {
+            options.ai = atoi(argv[++i]);
+        }
+        else if (arg == "--yaw" && hasNext)
+        {
+            options.yaw = static_cast<float>(atof(argv[++i]));
         }
         else if (arg == "--out" && hasNext)
         {
@@ -1107,9 +1148,67 @@ int main(int argc, char** argv)
             unit.HasProspectingSystem())
         {
             ExcavationSystem* exc = unit.GetExcavationSystem();
-            for (int t = 0; t < 6; t++)
+            ProspectingSystem* pros = unit.GetProspectingSystem();
+            const int machines = EXC_MACHINE_COUNT_PER_TIER[std::clamp(exc->GetTier(), 0, 3)];
+            ExcDashState& dash = exc->Dash();
+            ExcDash_Reset(&dash);
+            if (options.yaw > -900.0f) dash.block.yaw = options.yaw;
+            if (options.ai >= 0) exc->aiLevel = static_cast<AiLevel>(std::clamp(options.ai, 0, 3));
+
+            // THE PIT, staged: a plan, then the cut run for so many game
+            // days -- the console reads it all back from the module
+            // the target the plan is read against: what this ground holds
+            exc->SyncToGround(*pros);
+            if (options.pit[4] > 0 && options.gesture.empty())
             {
-                exc->Dig(*unit.GetProspectingSystem(), 1, 1.0f, 0.5f);
+                PitPlan plan;
+                plan.x0 = options.pit[0];
+                plan.y0 = options.pit[1];
+                plan.x1 = options.pit[2];
+                plan.y1 = options.pit[3];
+                plan.benches = options.pit[4];
+                if (!exc->SetPlan(plan))
+                {
+                    std::cout << "pit refused: " << (exc->CheckPlan(plan) ? exc->CheckPlan(plan) : "?") << "\n";
+                }
+                if (options.cut != "planned")
+                {
+                    exc->StartCut();
+                    const float step = 0.5f;
+                    const float total = options.cut == "done" ? 1e7f
+                                      : options.digDays * static_cast<float>(TICKS_PER_DAY);
+                    for (float t = 0.0f; t < total; t += step)
+                    {
+                        if (exc->GetCutState() != ExcavationSystem::CutState::CUTTING) break;
+                        exc->Dig(*pros, machines, 1.0f, step);
+                    }
+                    if (options.cut == "paused") exc->PauseCut();
+                }
+            }
+            else
+            {
+                for (int t = 0; t < 6; t++)
+                {
+                    exc->Dig(*pros, 1, 1.0f, 0.5f);
+                }
+            }
+            // a plan half drawn: the corners down, the floor (or not) yet
+            if (!options.gesture.empty() && options.pit[4] > 0)
+            {
+                dash.ax = options.pit[0];
+                dash.ay = options.pit[1];
+                dash.bx = options.pit[2];
+                dash.by = options.pit[3];
+                dash.gesture = options.gesture == "span" ? 1 : 2;
+                dash.benches = options.pit[4];
+            }
+            // a column tab held against the phase's own pick: the phase is
+            // taken as already seen, so the column does not flip back
+            if (!options.col.empty())
+            {
+                dash.colTab = options.col == "dig" ? 0 : 1;
+                dash.feed.cut = static_cast<ExcDashCut>(exc->GetCutState());
+                dash.colPhase = static_cast<int>(ExcDash_Phase(&dash));
             }
         }
         }

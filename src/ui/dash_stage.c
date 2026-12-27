@@ -45,6 +45,16 @@ static void DashRRectLine(float x, float y, float w, float h, float r, Color c, 
     c2d_polyline(v, n + 1, c, lw);
 }
 
+void DashRRectFillC(float x, float y, float w, float h, float r, Color c)
+{
+    DashRRectFill(x, y, w, h, r, c);
+}
+
+void DashRRectLineC(float x, float y, float w, float h, float r, Color c, float lw)
+{
+    DashRRectLine(x, y, w, h, r, c, lw);
+}
+
 /* ======================================================================
  * THE DOCK
  *
@@ -109,45 +119,56 @@ void DashDock_Draw(const SurveyDashState *s)
     {
         const ToolRackTool *t = &s->rack.tools[i];
         const Rectangle r = DashDockBay(s, i);
-        const float cx = r.x + r.width * 0.5f, cy = r.y + r.height * 0.5f;
         if (!t->present)
         {
-            Vector2 v[97];
-            const int n = DashRRect(r.x, r.y, r.width, r.height, 12.0f, v, 96);
-            v[n] = v[0];
-            c2d_dashed_polyline(v, n + 1, 5.0f, 4.0f, RGBA8(0x1f, 0x3a, 0x4c, 1.0f), 1.3f);
-            DashLockGlyph(cx, cy + 1.0f, RGBA8(0x4f, 0x6f, 0x84, 1.0f));
+            DashDock_EmptyBay(r);
             continue;
         }
         const bool on = t->active;
         const bool h = (i == hot) && !on;
-        DashRRectFill(r.x, r.y, r.width, r.height, 12.0f,
-                      on ? RGBA8(0x0b, 0x2a, 0x38, 1.0f)
-                         : (h ? RGBA8(0x0c, 0x22, 0x30, 1.0f) : RGBA8(0x08, 0x15, 0x1e, 1.0f)));
-        DashRRectLine(r.x, r.y, r.width, r.height, 12.0f,
-                      on ? A_CYAN : (h ? RGBA8(0x2a, 0x6a, 0x82, 1.0f) : RGBA8(0x1f, 0x3f, 0x52, 1.0f)),
-                      on ? 1.6f : 1.2f);
+        DashDock_Bay(r, on, h);
         c2d_save();
         if (!on) c2d_push_alpha(h ? 0.95f : 0.8f);
-        ToolRack_DrawIcon(t->icon, cx, cy, 0.42f, on);
+        ToolRack_DrawIcon(t->icon, r.x + r.width * 0.5f, r.y + r.height * 0.5f, 0.42f, on);
         c2d_restore();
-
-        if (on && t->name)
-        {
-            /* the name under its bay, squeezed if it must be: SURFACE SWEEP
-               is wider than the dock */
-            const float size = 12.0f;
-            const float w = c2d_measure(C2D_W600, size, t->name);
-            const float room = DOCK_W - 10.0f;
-            const float sx = w > room ? room / w : 1.0f;
-            c2d_save();
-            c2d_translate(cx, r.y + r.height + 15.0f);
-            c2d_scale(sx, 1.0f);
-            c2d_text(C2D_W600, size, t->name, 0.0f, 0.0f, A_CYAN,
-                     C2D_ALIGN_CENTER, C2D_BASELINE_ALPHABETIC);
-            c2d_restore();
-        }
+        if (on && t->name) DashDock_BayName(r, t->name);
     }
+}
+
+/* A bay you have no tool for yet: dashed, with a lock. */
+void DashDock_EmptyBay(Rectangle r)
+{
+    Vector2 v[97];
+    const int n = DashRRect(r.x, r.y, r.width, r.height, 12.0f, v, 96);
+    v[n] = v[0];
+    c2d_dashed_polyline(v, n + 1, 5.0f, 4.0f, RGBA8(0x1f, 0x3a, 0x4c, 1.0f), 1.3f);
+    DashLockGlyph(r.x + r.width * 0.5f, r.y + r.height * 0.5f + 1.0f, RGBA8(0x4f, 0x6f, 0x84, 1.0f));
+}
+
+/* A built tool's bay, lit when it is the one in hand. */
+void DashDock_Bay(Rectangle r, bool on, bool h)
+{
+    DashRRectFill(r.x, r.y, r.width, r.height, 12.0f,
+                  on ? RGBA8(0x0b, 0x2a, 0x38, 1.0f)
+                     : (h ? RGBA8(0x0c, 0x22, 0x30, 1.0f) : RGBA8(0x08, 0x15, 0x1e, 1.0f)));
+    DashRRectLine(r.x, r.y, r.width, r.height, 12.0f,
+                  on ? A_CYAN : (h ? RGBA8(0x2a, 0x6a, 0x82, 1.0f) : RGBA8(0x1f, 0x3f, 0x52, 1.0f)),
+                  on ? 1.6f : 1.2f);
+}
+
+/* the name under its bay, squeezed if it must be: SURFACE SWEEP is wider
+   than the dock */
+void DashDock_BayName(Rectangle r, const char *name)
+{
+    const float size = 12.0f;
+    const float w = c2d_measure(C2D_W600, size, name);
+    const float room = DOCK_W - 10.0f;
+    const float sx = w > room ? room / w : 1.0f;
+    c2d_save();
+    c2d_translate(r.x + r.width * 0.5f, r.y + r.height + 15.0f);
+    c2d_scale(sx, 1.0f);
+    c2d_text(C2D_W600, size, name, 0.0f, 0.0f, A_CYAN, C2D_ALIGN_CENTER, C2D_BASELINE_ALPHABETIC);
+    c2d_restore();
 }
 
 /* ======================================================================
@@ -256,40 +277,45 @@ static void DashChevron(float cx, float cy, bool up, Color c)
     c2d_polyline(v, 3, c, 1.8f);
 }
 
-void DashTicker_Draw(SurveyDashState *s)
+void DashTicker_DrawWith(const DashLogEntry *newest, int logCount, const char *count,
+                         bool logOpen, bool hot)
 {
     const float x = TICK_X, y = TICK_Y, w = TICK_W, h = TICK_H;
     DashRRectFill(x, y, w, h, 10.0f, A_PLATE);
     DashRRectLine(x, y, w, h, 10.0f, A_EDGE, 1.2f);
     const float mid = y + h * 0.5f;
 
-    /* right to left: LOG, then the core count */
+    /* right to left: LOG, then the count */
     {
-        const bool hot = s->pointerIn && DashTicker_OverLogBtn(s->pointer);
         const float bx = TICK_BTN_X, by = TICK_BTN_Y;
-        if (hot || s->logOpen)
+        if (hot || logOpen)
             DashRRectFill(bx, by, TICK_BTN_W, TICK_BTN_H, 7.0f, RGBA8(0x0c, 0x2a, 0x39, 1.0f));
-        DashRRectLine(bx, by, TICK_BTN_W, TICK_BTN_H, 7.0f, s->logOpen ? A_CYAN : A_EDGE2, 1.3f);
+        DashRRectLine(bx, by, TICK_BTN_W, TICK_BTN_H, 7.0f, logOpen ? A_CYAN : A_EDGE2, 1.3f);
         char lb[24];
-        snprintf(lb, sizeof(lb), "LOG \xc2\xb7 %d", s->log.count);
+        snprintf(lb, sizeof(lb), "LOG \xc2\xb7 %d", logCount);
         c2d_text_tracked(C2D_W600, 13.0f, lb, bx + 16.0f, mid, A_SOFT,
                          C2D_ALIGN_LEFT, C2D_BASELINE_MIDDLE, 1.6f);
-        DashChevron(bx + TICK_BTN_W - 20.0f, mid, s->logOpen, A_SOFT);
+        DashChevron(bx + TICK_BTN_W - 20.0f, mid, logOpen, A_SOFT);
     }
-    char cores[24];
-    snprintf(cores, sizeof(cores), "%d CORE%s", s->coreCount, s->coreCount == 1 ? "" : "S");
-    c2d_text(C2D_W500, 13.0f, cores, TICK_BTN_X - 18.0f, mid, A_DIM,
+    c2d_text(C2D_W500, 13.0f, count, TICK_BTN_X - 18.0f, mid, A_DIM,
              C2D_ALIGN_RIGHT, C2D_BASELINE_MIDDLE);
-    const float textEnd = TICK_BTN_X - 18.0f - c2d_measure(C2D_W500, 13.0f, cores) - 24.0f;
+    const float textEnd = TICK_BTN_X - 18.0f - c2d_measure(C2D_W500, 13.0f, count) - 24.0f;
 
-    if (s->log.count > 0)
+    if (newest)
     {
-        const DashLogEntry *e = &s->log.entry[0];
-        c2d_text(C2D_W500, 15.0f, e->time, x + 18.0f, mid, A_DIM,
+        c2d_text(C2D_W500, 15.0f, newest->time, x + 18.0f, mid, A_DIM,
                  C2D_ALIGN_LEFT, C2D_BASELINE_MIDDLE);
         /* the log's own line, tags and all, cut to fit */
-        Dash_LogLine(x + 92.0f, mid + 5.5f, textEnd, e);
+        Dash_LogLine(x + 92.0f, mid + 5.5f, textEnd, newest);
     }
+}
+
+void DashTicker_Draw(SurveyDashState *s)
+{
+    char cores[24];
+    snprintf(cores, sizeof(cores), "%d CORE%s", s->coreCount, s->coreCount == 1 ? "" : "S");
+    DashTicker_DrawWith(s->log.count > 0 ? &s->log.entry[0] : NULL, s->log.count, cores,
+                        s->logOpen, s->pointerIn && DashTicker_OverLogBtn(s->pointer));
 
     if (!s->logOpen) return;
 

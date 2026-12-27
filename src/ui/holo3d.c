@@ -1149,6 +1149,309 @@ void Holo3D_DrawCutaway(Holo3DModel *m, const H3DState *st, float u, float v, Co
     h3d_stroke(st->fast, inner, 2, (Color){0xe6, 0xff, 0xff, 245}, 2.2f, 12.0f);
 }
 
+/* ---- the pit ----------------------------------------------------------
+ *
+ * Excavation's opening in the block: benches, each a box from its top (the
+ * cap, or the floor of the bench above) down to its own flat floor, each
+ * inside the one above it.
+ *
+ * Everything inside a pit is seen THROUGH its opening -- the viewer looks
+ * down into it -- so each bench is drawn clipped to the openings above it,
+ * and occlusion by the near rim comes free: the near walls face away and are
+ * never drawn, and whatever of the floor sits behind the near rim falls
+ * outside the opening. The outermost opening follows the cap's relief and is
+ * the one shim clip; the deeper openings are flat, so their intersection is
+ * computed on the CPU and costs one more clip per bench rather than nesting
+ * one per level. */
+
+#define H3D_PIT_N 14                /* samples along each pit edge */
+
+static V3 h3d_at_depth(const Holo3DModel *m, float u, float v, float depth01)
+{
+    V3 w;
+    w.x = (u - 0.5f) * m->W;
+    w.z = (v - 0.5f) * m->W;
+    w.y = -depth01 * m->D;
+    return w;
+}
+
+/* the top of a bench at (u, v): the cap, or a flat floor */
+static float h3d_pit_top_y(const Holo3DModel *m, const H3DPitBench *b, float u, float v)
+{
+    if (b->top01 < 0.0f) return h3d_cap_world(m, u, v).y;
+    return -b->top01 * m->D;
+}
+
+static Vector2 h3d_pit_pt(const Holo3DModel *m, V3 w) { return h3d_proj_dy(m, w, h3d_offY(m, 0)); }
+
+/* corner c (0..3, round the footprint) of a bench */
+static void h3d_pit_corner(const H3DPitBench *b, int c, float *u, float *v)
+{
+    *u = (c == 1 || c == 2) ? b->u1 : b->u0;
+    *v = (c >= 2) ? b->v1 : b->v0;
+}
+
+/* The opening a bench is seen through, round its top edge. */
+static int h3d_pit_opening(const Holo3DModel *m, const H3DPitBench *b, Vector2 *out)
+{
+    int n = 0;
+    for (int c = 0; c < 4; c++)
+    {
+        float ua, va, ub, vb;
+        h3d_pit_corner(b, c, &ua, &va);
+        h3d_pit_corner(b, (c + 1) & 3, &ub, &vb);
+        const int steps = (b->top01 < 0.0f) ? H3D_PIT_N - 1 : 1;
+        for (int i = 0; i < steps; i++)
+        {
+            const float t = (float)i / (float)steps;
+            const float u = ua + (ub - ua) * t, v = va + (vb - va) * t;
+            V3 w = h3d_at_depth(m, u, v, 0.0f);
+            w.y = h3d_pit_top_y(m, b, u, v);
+            out[n++] = h3d_pit_pt(m, w);
+        }
+    }
+    return n;
+}
+
+static float h3d_poly_area(const Vector2 *p, int n)
+{
+    float a = 0.0f;
+    for (int i = 0, j = n - 1; i < n; j = i++) a += p[j].x * p[i].y - p[i].x * p[j].y;
+    return a * 0.5f;
+}
+
+/* Sutherland-Hodgman: `subj` clipped by the CONVEX polygon `clip`. */
+static int h3d_poly_clip(const Vector2 *subj, int ns, const Vector2 *clip, int nc,
+                         Vector2 *out, int outMax)
+{
+    Vector2 a[64], b[64];
+    if (ns > 64) return 0;
+    memcpy(a, subj, sizeof(Vector2) * (size_t)ns);
+    int na = ns;
+    const float sgn = h3d_poly_area(clip, nc) >= 0.0f ? 1.0f : -1.0f;
+    for (int e = 0; e < nc && na > 0; e++)
+    {
+        const Vector2 p = clip[e], q = clip[(e + 1) % nc];
+        int nb = 0;
+        for (int i = 0; i < na; i++)
+        {
+            const Vector2 s = a[i], t = a[(i + 1) % na];
+            const float ds = sgn * ((q.x - p.x) * (s.y - p.y) - (q.y - p.y) * (s.x - p.x));
+            const float dt = sgn * ((q.x - p.x) * (t.y - p.y) - (q.y - p.y) * (t.x - p.x));
+            if (ds >= 0.0f && nb < 64) b[nb++] = s;
+            if ((ds >= 0.0f) != (dt >= 0.0f) && nb < 64)
+            {
+                const float k = ds / (ds - dt);
+                b[nb++] = (Vector2){s.x + (t.x - s.x) * k, s.y + (t.y - s.y) * k};
+            }
+        }
+        memcpy(a, b, sizeof(Vector2) * (size_t)nb);
+        na = nb;
+    }
+    if (na > outMax) na = outMax;
+    if (na < 0) na = 0;
+    memcpy(out, a, sizeof(Vector2) * (size_t)na);
+    return na;
+}
+
+/* the bed a point at world height y sits in, at (u, v) */
+static int h3d_bed_at(const Holo3DModel *m, float u, float v, float y)
+{
+    for (int k = 0; k < m->layerCount; k++)
+        if (y >= h3d_boundary_world(m, k + 1, u, v).y) return k;
+    return m->layerCount - 1;
+}
+
+/* One wall of a bench: from (u0, v0) to (u1, v1), every bed between the
+ * bench's top and its floor, painted as the block's own walls are. Fog is
+ * off: a wall you have dug is a wall you can see. */
+static void h3d_pit_wall(Holo3DModel *m, const H3DState *st, const H3DPit *pit,
+                         const H3DPitBench *b, float u0, float v0, float u1, float v1,
+                         const float n[3])
+{
+    const float f = h3d_lit(m, n);
+    const float yF = -b->floor01 * m->D;
+    float yT[H3D_PIT_N];
+    V3 wt[H3D_PIT_N], wb[H3D_PIT_N];
+    Vector2 top[H3D_PIT_N], bot[H3D_PIT_N];
+    float conf[H3D_PIT_N];
+    for (int i = 0; i < H3D_PIT_N; i++)
+    {
+        const float t = (float)i / (float)(H3D_PIT_N - 1);
+        yT[i] = h3d_pit_top_y(m, b, u0 + (u1 - u0) * t, v0 + (v1 - v0) * t);
+        conf[i] = 1.0f;
+    }
+    H3DFogFn fog = m->fogFn;
+    m->fogFn = NULL;
+    for (int k = 0; k < m->layerCount; k++)
+    {
+        const H3DLayer *ly = &m->layers[k];
+        float span = 0.0f;
+        for (int i = 0; i < H3D_PIT_N; i++)
+        {
+            const float t = (float)i / (float)(H3D_PIT_N - 1);
+            const float u = u0 + (u1 - u0) * t, v = v0 + (v1 - v0) * t;
+            float a = h3d_boundary_world(m, k, u, v).y;
+            float c = h3d_boundary_world(m, k + 1, u, v).y;
+            a = fminf(yT[i], fmaxf(yF, a));
+            c = fminf(yT[i], fmaxf(yF, c));
+            wt[i] = h3d_at_depth(m, u, v, 0.0f); wt[i].y = a;
+            wb[i] = wt[i];                       wb[i].y = c;
+            span = fmaxf(span, a - c);
+        }
+        if (span < m->D * 0.002f) continue;
+        h3d_paint_band(m, st, k, wt, wb, H3D_PIT_N, h3d_offY(m, 0), f, top, bot, false);
+        /* the interface at the band's top, where a bed meets the next */
+        bool inside = false;
+        for (int i = 0; i < H3D_PIT_N; i++) if (wt[i].y < yT[i] - m->D * 0.002f) inside = true;
+        if (inside) h3d_stroke_fog(st->fast, top, conf, H3D_PIT_N, ly->line, 1.3f, 6.0f);
+    }
+    m->fogFn = fog;
+
+    /* THE ORE IN THE WALL: a lens shows where the face cuts it */
+    if (pit->oreAt)
+    {
+        const int rows = 6;
+        for (int i = 0; i < H3D_PIT_N - 1; i++)
+        {
+            const float ta = (float)i / (float)(H3D_PIT_N - 1), tb = (float)(i + 1) / (float)(H3D_PIT_N - 1);
+            const float ua = u0 + (u1 - u0) * ta, va = v0 + (v1 - v0) * ta;
+            const float ub = u0 + (u1 - u0) * tb, vb = v0 + (v1 - v0) * tb;
+            for (int r = 0; r < rows; r++)
+            {
+                const float ra = (float)r / rows, rb = (float)(r + 1) / rows;
+                const float yaA = yT[i] + (yF - yT[i]) * ra, ybA = yT[i] + (yF - yT[i]) * rb;
+                const float yaB = yT[i + 1] + (yF - yT[i + 1]) * ra, ybB = yT[i + 1] + (yF - yT[i + 1]) * rb;
+                const float mu = 0.5f * (ua + ub), mv = 0.5f * (va + vb);
+                const float my = 0.25f * (yaA + ybA + yaB + ybB);
+                const float g = pit->oreAt(pit->oreCtx, mu, mv, -my / m->D);
+                if (g < 0.04f) continue;
+                V3 p0 = h3d_at_depth(m, ua, va, 0.0f), p1 = h3d_at_depth(m, ub, vb, 0.0f);
+                V3 q[4] = {p0, p1, p1, p0};
+                q[0].y = yaA; q[1].y = yaB; q[2].y = ybB; q[3].y = ybA;
+                const Vector2 s[4] = {h3d_pit_pt(m, q[0]), h3d_pit_pt(m, q[1]),
+                                      h3d_pit_pt(m, q[2]), h3d_pit_pt(m, q[3])};
+                c2d_fill_poly(s, 4, h3d_rgba(h3d_shade(pit->ore, f), 0.62f * g));
+            }
+        }
+    }
+
+    /* the toe, where the wall meets its floor */
+    Vector2 toe[H3D_PIT_N];
+    for (int i = 0; i < H3D_PIT_N; i++)
+    {
+        const float t = (float)i / (float)(H3D_PIT_N - 1);
+        toe[i] = h3d_pit_pt(m, h3d_at_depth(m, u0 + (u1 - u0) * t, v0 + (v1 - v0) * t, b->floor01));
+    }
+    h3d_stroke(st->fast, toe, H3D_PIT_N, (Color){160, 190, 215, 150}, 1.1f, 3.0f);
+}
+
+/* A bench's floor: the bed it stands in, lit from above, with the ore it
+ * has bared, and the base's own grid. */
+static void h3d_pit_floor(Holo3DModel *m, const H3DPit *pit, const H3DPitBench *b)
+{
+    const float up[3] = {0.0f, 1.0f, 0.0f};
+    const float f = h3d_lit(m, up) * 0.82f;
+    const int NU = 8, NV = 8;
+    for (int i = 0; i < NU; i++)
+        for (int j = 0; j < NV; j++)
+        {
+            const float ua = b->u0 + (b->u1 - b->u0) * (float)i / NU, ub = b->u0 + (b->u1 - b->u0) * (float)(i + 1) / NU;
+            const float va = b->v0 + (b->v1 - b->v0) * (float)j / NV, vb = b->v0 + (b->v1 - b->v0) * (float)(j + 1) / NV;
+            const Vector2 q[4] = {h3d_pit_pt(m, h3d_at_depth(m, ua, va, b->floor01)),
+                                  h3d_pit_pt(m, h3d_at_depth(m, ub, va, b->floor01)),
+                                  h3d_pit_pt(m, h3d_at_depth(m, ub, vb, b->floor01)),
+                                  h3d_pit_pt(m, h3d_at_depth(m, ua, vb, b->floor01))};
+            const float mu = 0.5f * (ua + ub), mv = 0.5f * (va + vb);
+            const int k = h3d_bed_at(m, mu, mv, -b->floor01 * m->D - m->D * 0.004f);
+            const H3DLayer *ly = &m->layers[k];
+            c2d_fill_poly(q, 4, h3d_shade(h3d_mix(ly->mid, ly->deep, 0.35f), f));
+            if (pit->oreAt)
+            {
+                const float g = pit->oreAt(pit->oreCtx, mu, mv, b->floor01 + 0.004f);
+                if (g >= 0.04f) c2d_fill_poly(q, 4, h3d_rgba(h3d_shade(pit->ore, f * 1.08f), 0.7f * g));
+            }
+        }
+    const H3DLayer *ly = &m->layers[h3d_bed_at(m, 0.5f * (b->u0 + b->u1), 0.5f * (b->v0 + b->v1),
+                                               -b->floor01 * m->D - m->D * 0.004f)];
+    for (int i = 1; i < 4; i++)
+    {
+        const float q = (float)i / 4.0f;
+        const float u = b->u0 + (b->u1 - b->u0) * q, v = b->v0 + (b->v1 - b->v0) * q;
+        const Vector2 a[2] = {h3d_pit_pt(m, h3d_at_depth(m, u, b->v0, b->floor01)),
+                              h3d_pit_pt(m, h3d_at_depth(m, u, b->v1, b->floor01))};
+        const Vector2 c[2] = {h3d_pit_pt(m, h3d_at_depth(m, b->u0, v, b->floor01)),
+                              h3d_pit_pt(m, h3d_at_depth(m, b->u1, v, b->floor01))};
+        c2d_polyline(a, 2, h3d_rgba(ly->mesh, 0.20f), 1.0f);
+        c2d_polyline(c, 2, h3d_rgba(ly->mesh, 0.20f), 1.0f);
+    }
+}
+
+static void h3d_pit_bench(Holo3DModel *m, const H3DState *st, const H3DPit *pit, const H3DPitBench *b)
+{
+    h3d_pit_floor(m, pit, b);
+    /* THE LEDGE'S EDGE: where this bench drops from the floor above. Without
+       it the steps of a pit merge into one wall at this scale. */
+    if (b->top01 >= 0.0f)
+    {
+        Vector2 e[5];
+        h3d_pit_opening(m, b, e);
+        e[4] = e[0];
+        c2d_polyline(e, 5, (Color){0xcf, 0xe8, 0xf5, 150}, 1.2f);
+    }
+    /* the walls, by their inward normals; only the ones that face the
+       viewer -- the far two -- can be seen from above the rim */
+    const float nU0[3] = { 1.0f, 0.0f, 0.0f}, nU1[3] = {-1.0f, 0.0f, 0.0f};
+    const float nV0[3] = { 0.0f, 0.0f, 1.0f}, nV1[3] = { 0.0f, 0.0f, -1.0f};
+    if (h3d_facing(m, nU0)) h3d_pit_wall(m, st, pit, b, b->u0, b->v0, b->u0, b->v1, nU0);
+    if (h3d_facing(m, nU1)) h3d_pit_wall(m, st, pit, b, b->u1, b->v0, b->u1, b->v1, nU1);
+    if (h3d_facing(m, nV0)) h3d_pit_wall(m, st, pit, b, b->u0, b->v0, b->u1, b->v0, nV0);
+    if (h3d_facing(m, nV1)) h3d_pit_wall(m, st, pit, b, b->u0, b->v1, b->u1, b->v1, nV1);
+}
+
+void Holo3D_DrawPit(Holo3DModel *m, const H3DState *st, const H3DPit *pit)
+{
+    if (!m || !st || !pit || pit->count < 1 || st->explode > 0.02f || m->layerCount < 1) return;
+    const int count = pit->count > H3D_PIT_MAX ? H3D_PIT_MAX : pit->count;
+
+    Vector2 rim[4 * H3D_PIT_N];
+    const int nRim = h3d_pit_opening(m, &pit->bench[0], rim);
+    c2d_clip_poly_begin(rim, nRim, false);
+    h3d_pit_bench(m, st, pit, &pit->bench[0]);
+    if (pit->onBench) pit->onBench(pit->benchCtx, 0);
+
+    Vector2 open[64];
+    int nOpen = 0;
+    for (int bi = 1; bi < count; bi++)
+    {
+        const H3DPitBench *b = &pit->bench[bi];
+        if (b->u1 - b->u0 < 1e-4f || b->v1 - b->v0 < 1e-4f) continue;
+        Vector2 q[4];
+        h3d_pit_opening(m, b, q);
+        if (h3d_poly_area(q, 4) < 0.0f) { Vector2 t = q[1]; q[1] = q[3]; q[3] = t; }
+        if (nOpen == 0) { memcpy(open, q, sizeof(q)); nOpen = 4; }
+        else
+        {
+            Vector2 tmp[64];
+            nOpen = h3d_poly_clip(open, nOpen, q, 4, tmp, 64);
+            if (nOpen < 0 || nOpen > 64) nOpen = 0;
+            memcpy(open, tmp, sizeof(Vector2) * (size_t)nOpen);
+        }
+        if (nOpen < 3) break;
+        c2d_clip_poly_begin(open, nOpen, false);
+        h3d_pit_bench(m, st, pit, b);
+        if (pit->onBench) pit->onBench(pit->benchCtx, bi);
+        c2d_clip_end();
+    }
+    c2d_clip_end();
+
+    /* THE RIM, on the cap: the edge the pit was cut from */
+    Vector2 loop[4 * H3D_PIT_N + 1];
+    memcpy(loop, rim, sizeof(Vector2) * (size_t)nRim);
+    loop[nRim] = rim[0];
+    h3d_stroke(st->fast, loop, nRim + 1, (Color){0xe6, 0xff, 0xff, 230}, 1.6f, 8.0f);
+}
+
 void Holo3D_ScreenAcross(const Holo3DModel *m, float *du, float *dv)
 {
     /* screen x = x*r0 + z*r1, and u, v are x, z over the width: the

@@ -34,27 +34,32 @@ static ProspectingSystem MakeProspecting()
     return ProspectingSystem(3, 10, 10, RateRM());
 }
 
-// A system parked on a reachable spot, ready to dig, with the automation off:
-// these tests are about the rate law, and BASIC (the default) drives the spot,
-// the machine and the pace, so a test that set a pace would not be measuring
-// the pace it set.
-static void Aim(ExcavationSystem& es)
+// A system cutting a one-spot pit, with the automation off: these tests are
+// about the rate law, and BASIC (the default) drives the spot, the machine and
+// the pace, so a test that set a pace would not be measuring the pace it set.
+// With the automation off the machine digs only what the player planned, so
+// the test plans the smallest pit there is.
+static void Aim(ExcavationSystem& es, const ProspectingSystem&)
 {
     es.aiLevel = AiLevel::OFF;
     es.autoMachine = false;
     es.activeMachine = MachineId::SCOOP;
-    es.selectedSpotX = 4;
-    es.selectedSpotY = 4;
-    es.selectedDepth = DepthLayer::SURFACE;
     es.pace = 1.0f;
     es.powerCap = 0.0f;
+
+    PitPlan plan;
+    plan.x0 = plan.x1 = 4;
+    plan.y0 = plan.y1 = 4;
+    plan.benches = 1;
+    REQUIRE(es.SetPlan(plan));
+    es.StartCut();
 }
 
 TEST_CASE("the dig carries the interval it was dug over", "[digrate]")
 {
     ProspectingSystem ps = MakeProspecting();
     ExcavationSystem es(3);
-    Aim(es);
+    Aim(es, ps);
 
     DigResult r = es.Dig(ps, 1, 1.0f, 0.25f);
     REQUIRE(r.dtSeconds == 0.25f);
@@ -63,7 +68,7 @@ TEST_CASE("the dig carries the interval it was dug over", "[digrate]")
 
     // Stamped even when the dig moves nothing, so a zero weighs the same as a
     // productive tick of the same length rather than vanishing.
-    es.selectedSpotX = 999;                       // far out of reach
+    es.PauseCut();
     DigResult none = es.Dig(ps, 1, 1.0f, 0.25f);
     REQUIRE(none.totalMass == 0.0f);
     REQUIRE(none.dtSeconds == 0.25f);
@@ -75,12 +80,12 @@ TEST_CASE("the reported rate does not depend on the tick length", "[digrate]")
     // stepped in short ticks and one in long, must report the same output.
     ProspectingSystem psA = MakeProspecting();
     ExcavationSystem a(3);
-    Aim(a);
+    Aim(a, psA);
     a.Dig(psA, 1, 1.0f, 1.0f / 60.0f);
 
     ProspectingSystem psB = MakeProspecting();
     ExcavationSystem b(3);
-    Aim(b);
+    Aim(b, psB);
     b.Dig(psB, 1, 1.0f, 0.5f);
 
     REQUIRE(a.massPerSecTotal > 0.0f);
@@ -99,7 +104,7 @@ TEST_CASE("the first sample lands whole", "[digrate]")
     // wrong.
     ProspectingSystem ps = MakeProspecting();
     ExcavationSystem es(3);
-    Aim(es);
+    Aim(es, ps);
 
     DigResult r = es.Dig(ps, 1, 1.0f, 0.5f);
     REQUIRE(std::fabs(es.massPerSecTotal - r.totalMass / 0.5f) < 0.01f);
@@ -109,7 +114,7 @@ TEST_CASE("the reported rate eases rather than jumps", "[digrate]")
 {
     ProspectingSystem ps = MakeProspecting();
     ExcavationSystem es(3);
-    Aim(es);
+    Aim(es, ps);
 
     const float dt = 1.0f / 60.0f;
     es.Dig(ps, 1, 1.0f, dt);                      // seed at full pace
@@ -136,7 +141,7 @@ TEST_CASE("a longer tick eases further in one step", "[digrate]")
 
     ProspectingSystem psA = MakeProspecting();
     ExcavationSystem a(3);
-    Aim(a);
+    Aim(a, psA);
     a.Dig(psA, 1, 1.0f, 1.0f / 60.0f);
     float startA = a.massPerSecTotal;
     a.pace = 0.0f;
@@ -145,7 +150,7 @@ TEST_CASE("a longer tick eases further in one step", "[digrate]")
 
     ProspectingSystem psB = MakeProspecting();
     ExcavationSystem b(3);
-    Aim(b);
+    Aim(b, psB);
     b.Dig(psB, 1, 1.0f, 1.0f / 60.0f);
     float startB = b.massPerSecTotal;
     b.pace = 0.0f;
@@ -153,4 +158,20 @@ TEST_CASE("a longer tick eases further in one step", "[digrate]")
     float dropLong = startB - b.massPerSecTotal;
 
     REQUIRE(dropLong > dropShort * 5.0f);
+}
+
+TEST_CASE("with the automation off and no pit, the machine waits", "[digrate]")
+{
+    ProspectingSystem ps = MakeProspecting();
+    ExcavationSystem es(3);
+    es.aiLevel = AiLevel::OFF;
+    DigResult r = es.Dig(ps, 1, 1.0f, 0.5f);
+    REQUIRE(r.totalMass == 0.0f);
+    REQUIRE(r.dtSeconds == 0.5f);
+
+    // ...and between pits the automation keeps an unattended unit working
+    es.aiLevel = AiLevel::BASIC;
+    float dug = 0.0f;
+    for (int i = 0; i < 4; i++) dug += es.Dig(ps, 1, 1.0f, 0.5f).totalMass;
+    REQUIRE(dug > 0.0f);
 }

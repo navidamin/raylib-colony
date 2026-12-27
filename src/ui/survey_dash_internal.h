@@ -223,7 +223,9 @@ typedef enum { DASH_PLACE_SIDE, DASH_PLACE_CENTRED } DashPlaceMode;
 Vector2   DashPlace(Vector2 anchor, float y, float w, float h, float gap,
                     Rectangle region, DashPlaceMode mode);
 
-void      DashDrawHeightLog(void);
+/* the ruler beside the block; where it stands, if asked: its x, and its y
+   at the surface and at the base of the column */
+void      DashDrawHeightLog(float *rx, float *ry0, float *ry1);
 DashBarrel DashBarrelOf(const DrillCoreLog *l);
 bool      DashBarrelShown(const SurveyDashState *s, int i);
 int       DashBarrelAt(const SurveyDashState *s, Vector2 p);
@@ -235,5 +237,36 @@ void      DashDrawCursor(const SurveyDashState *s);
 void      DashDrawHoleTag(const SurveyDashState *s);
 /* what a floating thing may cover: the stage, less the ticker */
 Rectangle DashStageRect(void);
+
+/* ---- shared with the excavation console (exc_dash.c) ------------------
+ *
+ * The two consoles are one frame with two acts in it: one render surface,
+ * one block, one ground. The excavation console is built from the same
+ * parts rather than copies of them, so the stage cannot drift. */
+
+/* the process's render surface, after SurveyDash_Init */
+C2DSurface *DashSurface(void);
+/* carry this ground on the one model, if it is not already */
+void      DashApplyGround(int beds, H3DDepthFn fn, void *ctx, int revision,
+                          const H3DBedText *text);
+/* the knowledge model as the block's fog; ctx is a const DashKnowledge * */
+float     DashFogKnow(void *ctx, float u, float v, float depth01);
+/* the log, newest first, shared by both consoles */
+void      DashLog_PushTo(SurveyDashLog *L, float *scroll, float t, const char *text, const char *tag);
+void      DashLog_BindTo(SurveyDashLog *L);
+/* the grab hand, and the two-line tag hung off the pointer */
+void      DashDrawGrabHand(Vector2 p, bool closed);
+void      DashCursorTag(Vector2 at, const char *caption, const char *main, Color mainCol);
+/* the ticker, drawn from what it is told: the newest entry, a count on the
+   right, and LOG */
+void      DashTicker_DrawWith(const DashLogEntry *newest, int logCount, const char *count,
+                              bool logOpen, bool logHot);
+/* a dock bay: its plate, and the name under a lit one; a lock for one not
+   built yet */
+void      DashDock_Bay(Rectangle r, bool on, bool hot);
+void      DashDock_EmptyBay(Rectangle r);
+void      DashDock_BayName(Rectangle r, const char *name);
+void      DashRRectFillC(float x, float y, float w, float h, float r, Color c);
+void      DashRRectLineC(float x, float y, float w, float h, float r, Color c, float lw);
 
 #endif

@@ -17,6 +17,7 @@
 #include "survey_rack.h"
 #include "rock_texture.h"
 #include <algorithm>
+#include <map>
 #include <iostream>
 #include <cmath>
 
@@ -3462,6 +3463,312 @@ static bool SurveyConsoleModule(Unit* unit)
     return modules[idx].moduleType == "PROSPECTING" && unit->HasProspectingSystem();
 }
 
+/* ---------------------------------------------------------------------------
+   THE EXCAVATION CONSOLE'S FEED
+   ---------------------------------------------------------------------------
+   The same frame as the survey console and the same block: the ground is
+   the unit's own SurveyGround and the fog is the same knowledge model, so
+   the two modules cannot disagree about what is under the unit. What the
+   console adds is the pit -- planned here, dug by ExcavationSystem::Dig.
+   --------------------------------------------------------------------------- */
+static ExcMachineIcon ExcavationMachineIcon(MachineId id)
+{
+    switch (id)
+    {
+        case MachineId::SCOOP:        return EXC_ICON_SCOOP;
+        case MachineId::BUCKET_WHEEL: return EXC_ICON_WHEEL;
+        case MachineId::BUCKET_DRUM:  return EXC_ICON_DRUM;
+        case MachineId::PERCUSSIVE:   return EXC_ICON_HAMMER;
+        case MachineId::AUGER:        return EXC_ICON_AUGER;
+        case MachineId::PNEUMATIC:    return EXC_ICON_BLOWER;
+        default:                      return EXC_ICON_SCOOP;
+    }
+}
+
+/* Under the bay, and what sets each one apart -- the trade the table in
+   excavation_constants.h makes, said in a line. */
+static const char* ExcavationMachineShort(MachineId id)
+{
+    switch (id)
+    {
+        case MachineId::SCOOP:        return "SCOOP";
+        case MachineId::BUCKET_WHEEL: return "WHEEL";
+        case MachineId::BUCKET_DRUM:  return "DRUM";
+        case MachineId::PERCUSSIVE:   return "HAMMER";
+        case MachineId::AUGER:        return "AUGER";
+        case MachineId::PNEUMATIC:    return "BLOWER";
+        default:                      return "";
+    }
+}
+
+static const char* ExcavationMachineBlurb(MachineId id)
+{
+    switch (id)
+    {
+        case MachineId::SCOOP:        return "the first machine \xc2\xb7 slow, shallow, forgiving";
+        case MachineId::BUCKET_WHEEL: return "fast and blunt \xc2\xb7 takes its neighbours too";
+        case MachineId::BUCKET_DRUM:  return "counter-rotating \xc2\xb7 a clean, selective cut";
+        case MachineId::PERCUSSIVE:   return "breaks rock to the base of the column";
+        case MachineId::AUGER:        return "the most precise \xc2\xb7 slow, three benches";
+        case MachineId::PNEUMATIC:    return "lifts loose regolith \xc2\xb7 surface only";
+        default:                      return "";
+    }
+}
+
+struct ExcConsoleCtx
+{
+    ExcavationSystem* es = nullptr;
+    ProspectingSystem* ps = nullptr;
+    // each layer's grades of the target, for the ore tint
+    PitGrades grades[4];
+    const void* medianGrid = nullptr;
+    ResourceType medianTarget = ResourceType::Fe;
+    bool medianSet = false;
+    // what this ground holds anywhere in reach, in the descriptor table's
+    // order: the choices for what the plan counts as ore
+    std::vector<ResourceType> targets;
+    const void* targetsGrid = nullptr;
+};
+
+// A resource is worth offering as ore if some spot holds a real share of it
+// at some depth. Sampled on every other spot -- clusters are wider than that.
+static void ExcGatherTargets(ExcConsoleCtx* ctx, const ProspectingGrid& grid)
+{
+    if (ctx->targetsGrid == &grid) return;
+    ctx->targetsGrid = &grid;
+    ctx->targets.clear();
+    std::map<ResourceType, float> peak;
+    const int n = grid.GetGridSize();
+    for (int d = 0; d < 4; d++)
+        for (int y = 0; y < n; y += 2)
+            for (int x = 0; x < n; x += 2)
+                for (const auto& [type, f] : grid.GetGroundTruth(x, y, static_cast<DepthLayer>(d)))
+                    peak[type] = std::max(peak[type], f);
+    for (const auto& desc : GetResourceDescriptors())
+    {
+        auto it = peak.find(desc.type);
+        if (it != peak.end() && it->second > 0.02f &&
+            static_cast<int>(ctx->targets.size()) < EXC_DASH_TARGETS_MAX)
+            ctx->targets.push_back(desc.type);
+    }
+}
+
+static PitPlan ExcPlanOf(const ExcDashPlan* p)
+{
+    PitPlan plan;
+    plan.x0 = p->x0;
+    plan.y0 = p->y0;
+    plan.x1 = p->x1;
+    plan.y1 = p->y1;
+    plan.benches = p->benches;
+    return plan;
+}
+
+static ExcDashPlan ExcDashPlanOf(const PitPlan& p)
+{
+    return ExcDashPlan{p.x0, p.y0, p.x1, p.y1, p.benches};
+}
+
+static void ExcConsoleSummarise(void* ctx, const ExcDashPlan* p, ExcDashSummary* out)
+{
+    const ExcConsoleCtx* c = static_cast<const ExcConsoleCtx*>(ctx);
+    const PitSummary s = c->es->Summarise(ExcPlanOf(p), *c->ps);
+    out->benches = s.benches;
+    out->rockT = s.rockT;
+    out->oreT = s.oreT;
+    out->wasteT = s.wasteT;
+    out->metalT = s.metalT;
+    out->grade = s.grade;
+    out->strip = s.stripRatio;
+    for (int i = 0; i < 3; i++) out->classT[i] = s.classT[i];
+    for (int b = 0; b < EXC_DASH_BENCHES && b < EXC_PIT_BENCHES_MAX; b++)
+    {
+        out->benchRockT[b] = s.bench[b].rockT;
+        out->benchOreT[b] = s.bench[b].oreT;
+        out->benchGrade[b] = s.bench[b].grade;
+    }
+}
+
+static const char* ExcConsoleCheck(void* ctx, const ExcDashPlan* p)
+{
+    const ExcConsoleCtx* c = static_cast<const ExcConsoleCtx*>(ctx);
+    return c->es->CheckPlan(ExcPlanOf(p));
+}
+
+/* WHAT A DUG FACE BARES: the truth, not the estimate -- a wall you have cut
+   is a wall you can see, and this is where a bet on inferred ground pays or
+   does not. */
+static float ExcConsoleOre(void* ctx, float u, float v, float depth01)
+{
+    const ExcConsoleCtx* c = static_cast<const ExcConsoleCtx*>(ctx);
+    const ProspectingGrid& grid = c->ps->GetGrid();
+    const int n = grid.GetGridSize();
+    const int x = std::clamp(static_cast<int>(u * n), 0, n - 1);
+    const int y = std::clamp(static_cast<int>(v * n), 0, n - 1);
+    const int layer = LayerOfDepthM(depth01 * FULL_COLUMN_M);
+    const float g = grid.GetGroundTruthFraction(x, y, static_cast<DepthLayer>(layer), c->es->targetResource);
+    return PitOreStrength(g, c->grades[layer]);
+}
+
+static void FeedExcavationConsole(ExcavationSystem* es, ProspectingSystem* ps, ExcConsoleCtx* ctx,
+                                  const char* unitMessage)
+{
+    ctx->es = es;
+    ctx->ps = ps;
+    const ProspectingGrid& grid = ps->GetGrid();
+    if (!ctx->medianSet || ctx->medianGrid != &grid || ctx->medianTarget != es->targetResource)
+    {
+        ctx->medianSet = true;
+        for (int d = 0; d < 4; d++)
+            ctx->grades[d] = PitLayerGrades(grid, static_cast<DepthLayer>(d), es->targetResource);
+        ctx->medianGrid = &grid;
+        ctx->medianTarget = es->targetResource;
+    }
+
+    ExcDashFeed feed = {};
+    feed.lattice = grid.GetGridSize();
+    feed.reach = es->GetSite().GetReach();
+    feed.maxBenches = es->MaxBenches();
+    feed.tier = es->GetTier();
+
+    feed.machineCount = std::min(EXC_DASH_MACHINES_MAX, EXC_MACHINE_TABLE_SIZE);
+    for (int i = 0; i < feed.machineCount; i++)
+    {
+        const Machine& m = EXC_MACHINES[i];
+        ExcDashMachine& d = feed.machine[i];
+        d.name = m.displayName;
+        d.shortName = ExcavationMachineShort(m.id);
+        d.blurb = ExcavationMachineBlurb(m.id);
+        d.icon = ExcavationMachineIcon(m.id);
+        d.built = es->IsMachineAvailable(m.id);
+        d.tier = m.requiredTier;
+        d.benches = m.maxDepthLayers;
+        d.precision = m.precision;
+        d.pace = std::clamp(m.paceCeiling / 2.0f, 0.0f, 1.0f);
+        d.power = std::clamp(m.powerFloor / 2.0f, 0.0f, 1.0f);
+        d.wear = std::clamp(m.wearRate / 2.0f, 0.0f, 1.0f);
+    }
+    feed.activeMachine = static_cast<int>(es->activeMachine);
+    feed.autoMachine = es->autoMachine;
+    feed.target = ResourceTypeToString(es->targetResource);
+
+    ExcGatherTargets(ctx, grid);
+    feed.targetCount = static_cast<int>(ctx->targets.size());
+    feed.targetIndex = -1;
+    for (int i = 0; i < feed.targetCount; i++)
+    {
+        feed.targets[i] = ResourceTypeToString(ctx->targets[i]);
+        if (ctx->targets[i] == es->targetResource) feed.targetIndex = i;
+    }
+    const ExcavationSystem::CutState cs = es->GetCutState();
+    feed.targetLocked = cs == ExcavationSystem::CutState::CUTTING ||
+                        cs == ExcavationSystem::CutState::PAUSED;
+
+    feed.aiLevel = static_cast<int>(es->aiLevel);
+    feed.aiMax = static_cast<int>(es->MaxAiLevel());
+    for (int i = 0; i < 4; i++) feed.aiName[i] = AutoPilot::LevelName(static_cast<AiLevel>(i));
+    feed.aiNote = AutoPilot::LevelDescription(es->aiLevel);
+    feed.aiCost = 1.0f - AutoPilot::EfficiencyFor(es->aiLevel);
+
+    SurveyConsole& console = ps->Survey();
+    feed.bedCount = SURVEY_BEDS;
+    feed.groundAt = SurveyGroundDepth01;
+    feed.groundCtx = const_cast<SurveyGround*>(&console.Ground());
+    feed.groundRevision = console.GroundRevision();
+    feed.knowledge = &console.Knowledge();
+
+    switch (es->GetCutState())
+    {
+        case ExcavationSystem::CutState::PLANNED: feed.cut = EXC_CUT_PLANNED; break;
+        case ExcavationSystem::CutState::CUTTING: feed.cut = EXC_CUT_CUTTING; break;
+        case ExcavationSystem::CutState::PAUSED:  feed.cut = EXC_CUT_PAUSED;  break;
+        case ExcavationSystem::CutState::DONE:    feed.cut = EXC_CUT_DONE;    break;
+        default:                                  feed.cut = EXC_CUT_NONE;    break;
+    }
+    feed.plan = ExcDashPlanOf(es->GetPlan());
+    feed.cutBench = es->GetCutBench();
+    for (int b = 0; b < EXC_DASH_BENCHES; b++) feed.benchProgress[b] = es->BenchProgress(b);
+    feed.spotX = es->selectedSpotX;
+    feed.spotY = es->selectedSpotY;
+    const auto& pits = es->GetPits();
+    // the newest pits, if there are more than the console keeps
+    const int first = std::max(0, static_cast<int>(pits.size()) - EXC_DASH_PITS_MAX);
+    for (int i = first; i < static_cast<int>(pits.size()); i++)
+        feed.pit[feed.pitCount++] = ExcDashPlanOf(pits[i]);
+
+    // the rates, per game day, from the module's own eased measurement
+    const float perDay = static_cast<float>(TICKS_PER_DAY);
+    feed.outPerDay = es->massPerSecTotal * perDay;
+    feed.gradeOut = es->massPerSecTotal > 0.0f ? es->massPerSecTarget / es->massPerSecTotal : 0.0f;
+    feed.wasteRatio = es->massPerSecTarget > 0.0f
+                    ? (es->massPerSecTotal - es->massPerSecTarget) / es->massPerSecTarget : 0.0f;
+    if (es->selectedSpotX >= 0 && es->selectedSpotY >= 0)
+    {
+        const float ground = grid.GetGroundTruthFraction(es->selectedSpotX, es->selectedSpotY,
+                                                         es->selectedDepth, es->targetResource);
+        feed.dilution = ground > 0.0f ? std::clamp(1.0f - feed.gradeOut / ground, 0.0f, 1.0f) : 0.0f;
+    }
+    const Machine& active = es->GetActiveMachine();
+    // the dig clamps pace to the machine's ceiling; say what it digs at
+    feed.pace = std::min(es->pace, active.paceCeiling);
+    feed.paceMax = active.paceCeiling;
+    feed.powerCap = es->powerCap;
+    feed.powerMax = 40.0f;
+    feed.powerDraw = es->GetLastResult().powerDraw;
+    feed.throttled = es->GetLastResult().throttledByPower;
+
+    feed.summarise = ExcConsoleSummarise;
+    feed.check = ExcConsoleCheck;
+    feed.oreAt = ExcConsoleOre;
+    feed.ctx = ctx;
+
+    // the cut's own word first; a unit message when there is one
+    feed.message = es->GetCutMessage();
+    feed.messageSerial = es->GetCutMessageSerial();
+    (void)unitMessage;
+
+    ExcDash_Feed(&es->Dash(), &feed);
+}
+
+/* What the player asked the console for, done to the module. The next
+   frame's feed shows the result. */
+static void ApplyExcavationActions(ExcavationSystem* es, const ExcConsoleCtx* ctx, const ExcDashActions& a)
+{
+    if (a.pickTarget >= 0 && a.pickTarget < static_cast<int>(ctx->targets.size()))
+        es->ChooseTarget(ctx->targets[a.pickTarget]);
+    if (a.setAi >= 0 && a.setAi <= static_cast<int>(es->MaxAiLevel()))
+        es->aiLevel = static_cast<AiLevel>(a.setAi);
+    if (a.pickMachine == EXC_DASH_AUTO)
+    {
+        es->autoMachine = true;
+    }
+    else if (a.pickMachine >= 0 && a.pickMachine < static_cast<int>(MachineId::COUNT))
+    {
+        const MachineId id = static_cast<MachineId>(a.pickMachine);
+        if (es->IsMachineAvailable(id))
+        {
+            es->activeMachine = id;
+            es->autoMachine = false;
+        }
+    }
+    if (a.commit) es->SetPlan(ExcPlanOf(&a.plan));
+    if (a.clear) es->ClearPlan();
+    if (a.start) es->StartCut();
+    if (a.pause) es->PauseCut();
+    if (a.setPace) es->pace = std::clamp(a.pace, 0.0f, es->GetActiveMachine().paceCeiling);
+    if (a.setPower) es->powerCap = std::max(0.0f, a.power);
+}
+
+static bool ExcavationConsoleModule(Unit* unit)
+{
+    if (!unit || !unit->IsInModuleView()) return false;
+    const auto& modules = unit->GetModules();
+    const int idx = unit->GetSelectedModuleIndex();
+    if (idx < 0 || idx >= static_cast<int>(modules.size())) return false;
+    return modules[idx].moduleType == "EXCAVATION" && unit->HasExcavationSystem() &&
+           unit->HasProspectingSystem();
+}
+
 void RenderManager::DrawModularUnitView(Unit* unit, TimeManager& timeManager)
 {
     // Full dark background
@@ -3475,6 +3782,44 @@ void RenderManager::DrawModularUnitView(Unit* unit, TimeManager& timeManager)
        is ported, excavation) by the design's own decision 7 -- the look does
        not propagate to the other modules yet, so every other module still
        draws the three-column view between the two bars. */
+    if (ExcavationConsoleModule(unit))
+    {
+        DrawSurveyHeader(unit, timeManager);
+        Rectangle console = { 0.0f, static_cast<float>(EXT_TOP_BAR_H),
+                              static_cast<float>(screenWidth),
+                              static_cast<float>(screenHeight - EXT_TOP_BAR_H) };
+        ExcavationSystem* es = unit->GetExcavationSystem();
+        ProspectingSystem* ps = unit->GetProspectingSystem();
+        ExcDashState* dash = &es->Dash();
+        // the same ground the survey console regenerates
+        ps->Survey().Step(GetFrameTime());
+        static ExcConsoleCtx ctx;
+        FeedExcavationConsole(es, ps, &ctx, nullptr);
+
+        const Vector2 mouse = ColonyGetMousePosition();
+        ExcDash_Hover(dash, console, mouse);
+        ExcDash_Draw(dash, console, GetFrameTime());
+
+        ApplyPointer(CheckCollisionPointRec(mouse, console) ? ExcDash_Cursor(dash) : SDC_ARROW);
+        if (CheckCollisionPointRec(mouse, console))
+        {
+            if (IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) ExcDash_Press(dash, console, mouse);
+            const float wheel = GetMouseWheelMove();
+            if (wheel != 0.0f) ExcDash_Wheel(dash, console, mouse, wheel);
+            if (IsMouseButtonDown(MOUSE_BUTTON_LEFT))
+            {
+                const Vector2 d = DisplayScale_MouseDelta();
+                if (d.x != 0.0f || d.y != 0.0f) ExcDash_Drag(dash, console, d);
+            }
+        }
+        if (IsMouseButtonReleased(MOUSE_BUTTON_LEFT)) ExcDash_Release(dash, console, mouse);
+        if (CheckCollisionPointRec(mouse, console) && IsMouseButtonPressed(MOUSE_BUTTON_RIGHT))
+            ExcDash_Cancel(dash);
+
+        ApplyExcavationActions(es, &ctx, ExcDash_TakeActions(dash));
+        return;
+    }
+
     if (SurveyConsoleModule(unit))
     {
         DrawSurveyHeader(unit, timeManager);
@@ -3948,8 +4293,6 @@ void RenderManager::DrawUnitModuleCenter(Unit* unit)
 
     if (moduleType == "PROSPECTING")
         DrawProspectingPanel(unit, panelX, panelY, panelW, panelH);
-    else if (moduleType == "EXCAVATION")
-        DrawExcavationPanel(unit, panelX, panelY, panelW, panelH);
     else if (moduleType == "BENEFICIATION")
         DrawBeneficiationPanel(unit, panelX, panelY, panelW, panelH);
     else if (moduleType == "OPERATIONS")
@@ -7180,1257 +7523,6 @@ void RenderManager::DrawProspectingPanel(Unit* unit, int x, int y, int w, int h)
     }
 }
 
-
-// ===========================================================================
-// Excavation panel helpers
-// ===========================================================================
-
-// Yield heat for the excavation grid. Green = rich, slate = poor. Deliberately
-// a different ramp from the sweep heat map: that one shows what the radar
-
-// ===========================================================================
-// THE SHAFT DOCK -- excavation's vertical instrument
-// ===========================================================================
-// Excavation's answer to the borehole strip, and deliberately not a copy of
-// it. A drill hole is a NEEDLE: prospecting aims a slanted line anywhere it
-// likes and records what it crossed. A working face is a VOLUME, and it has
-// to connect to the surface -- which is the access rule this module has and
-// prospecting does not (docs/design/excavation/excavation-design.md, Access).
-//
-// So this strip draws a SHAFT: wide, square-shouldered, timbered, with the
-// ground it has opened standing empty above the face and the diamond rotary
-// rig working at the bottom of it. Beside prospecting's ragged 30 px bore,
-// it should read as a thing you could lower a machine down.
-//
-// Phase 1 of docs/design/excavation/rebuild-plan.md: drawing only. The face
-// follows the depth the player has selected; sinking becomes an action that
-// costs energy and time in phase 4.
-//
-// The material this rig is drawn from -- DpSteel, DpBandedSlice, DP_OUT,
-// DP_*_TONES -- is Dark Plating's shared layer (style guide sections 2, 4 and
-// 5), and the plate stack beside it is the shared block model. Neither belongs
-// to prospecting; both are called here rather than duplicated.
-
-// Excavation's own heat field. Same Gaussian law as the drill (style guide
-// 4.5), its own hotspot: heat belongs to the machine that made it, and two
-// modules can be on screen in the same frame.
-static float excHeatAmt = 0.0f, excHeatBitY = 0.0f;
-static float ExcHeatAt(float y)
-{
-    float d = y - excHeatBitY;
-    return excHeatAmt * expf(-(d * d) / (2.0f * 30.0f * 30.0f));
-}
-
-// Where the machine is. Excavation needs three numbers where the auger needed
-// six -- there is no thread and no cone to anchor.
-struct ExcRig
-{
-    float cx, surfY, bitY;
-};
-static float excSpin = 0.0f;          // the bit's rotation accumulator
-
-// ---- drill string geometry (diamond rotary, px) ---------------------------
-// The rig is the concept sheet's diamond rotary drill: bevelled-lid motor box,
-// amber collar, slotted neck, rod, the variant's lower works, and a cone of
-// diamond-tipped cutters. Dark Plating section 6.5.
-//
-// EXC_DRILL_R is the widest thing on the string, so it still sizes the hole.
-static const float EXC_DRILL_R = 15.0f;      // the bit, and so the bore
-static const float EXC_ROD_TOP = 10.4f, EXC_ROD_BOT = 8.8f;
-static const float EXC_NECK_R  = 12.6f, EXC_NECK_H = 17.0f;
-static const float EXC_BIT_LEN = 22.0f;
-// A rotary bit does not screw itself in the way an auger does, so its spin is
-// not geometrically locked to advance. What replaces the auger's pitch is the
-// bit's DEPTH OF CUT PER REVOLUTION: how far one turn of the teeth takes it
-// down. Keeping the coupling means the teeth still visibly turn faster in soft
-// ground and grind in hard, which is the read the pitch used to buy.
-static const float EXC_BITE_PX = 6.5f;
-
-// One tooth ring: an elliptical annulus at its own height and radius, with n
-// teeth marching around it. SQ is how far above the rings the eye sits.
-static const float EXC_SQ = 0.36f;
-struct ExcRing { float r, y, len, w, pull; int n; };
-
-// The two variants of the sheet. Tier buys the heavier rig: below T2 the
-// module is running the compact, at T2 and up the heavy duty -- so an upgrade
-// is a thing you SEE in the bar, not only a number in the panel.
-struct ExcVariant
-{
-    const char* name;
-    float boxW, boxH, lidH, collarW, collarH;
-    bool  litVents;                 // heavy wears three lit vents, compact a slot
-    ExcRing ring[2];
-    float tipY, tipLen, tipW;
-    int   nStack;
-    struct { int kind; float h, r; } stack[5];   // 0 collar 1 twotone 2 ventbox
-};                                               // 3 amber   4 hex     5 fluted
-static const ExcVariant EXC_VARIANTS[2] =
-{
-    { "COMPACT",
-      42.0f, 21.0f, 6.0f, 50.0f, 10.0f, false,
-      { {13.4f, 0.0f, 8.6f, 4.2f, 0.20f, 8}, {8.6f, 7.2f, 7.2f, 3.8f, 0.36f, 6} },
-      13.0f, 7.8f, 4.6f,
-      2, { {0, 6.0f, 11.2f}, {1, 15.0f, 9.6f} } },
-    { "HEAVY DUTY",
-      50.0f, 27.0f, 7.0f, 58.0f, 11.0f, true,
-      { {15.0f, 0.0f, 9.4f, 4.7f, 0.20f, 10}, {9.8f, 8.5f, 8.1f, 4.1f, 0.36f, 7} },
-      15.2f, 8.8f, 5.0f,
-      4, { {0, 7.0f, 12.0f}, {2, 16.0f, 13.4f}, {3, 13.0f, 15.2f},
-           {4, 7.0f, 12.2f} } },
-};
-static int excVariantIdx = 1;
-static const ExcVariant& ExcVar() { return EXC_VARIANTS[excVariantIdx]; }
-
-static float ExcStackH()
-{
-    const ExcVariant& v = ExcVar();
-    float h = 0.0f;
-    for (int i = 0; i < v.nStack; i++) h += v.stack[i].h;
-    return h;
-}
-// The outer envelope, so chips ride the machine and never a constant.
-static float ExcRadAt(const ExcRig& r, float y)
-{
-    const ExcVariant& v = ExcVar();
-    float bitTop = r.bitY - EXC_BIT_LEN;
-    if (y >= bitTop) return EXC_DRILL_R;
-    float y1 = bitTop;
-    for (int i = 0; i < v.nStack; i++)
-    {
-        float y0 = y1 - v.stack[i].h;
-        if (y >= y0) return v.stack[i].r;
-        y1 = y0;
-    }
-    float t = std::clamp((y - r.surfY) / std::max(1.0f, y1 - r.surfY), 0.0f, 1.0f);
-    return EXC_ROD_TOP + (EXC_ROD_BOT - EXC_ROD_TOP) * t;
-}
-
-// One cutter: a stubby cone, base at (bx,by), tip pulled toward the axis by
-
-// inx. Four points, so the tip reads as a chisel rather than a needle.
-static void ExcTooth(float bx, float by, float w, float len, float inx, Color fill)
-{
-    Vector2 a = {bx - w * 0.5f, by}, b = {bx + w * 0.5f, by};
-    Vector2 c = {bx + inx + w * 0.16f, by + len * 0.86f};
-    Vector2 d = {bx + inx - w * 0.10f, by + len};
-    DrawTriangle(a, d, c, fill);
-    DrawTriangle(a, c, b, fill);
-}
-static void ExcToothOutline(float bx, float by, float w, float len, float inx)
-{
-    Vector2 a = {bx - w * 0.5f, by}, b = {bx + w * 0.5f, by};
-    Vector2 c = {bx + inx + w * 0.16f, by + len * 0.86f};
-    Vector2 d = {bx + inx - w * 0.10f, by + len};
-    DrawLineEx(a, d, 2.4f, DP_OUT); DrawLineEx(d, c, 2.4f, DP_OUT);
-    DrawLineEx(c, b, 2.4f, DP_OUT); DrawLineEx(a, b, 2.4f, DP_OUT);
-}
-
-// The bit (Dark Plating section 6.5). Two rings of diamond-tipped cutters and
-// a centre point. Each ring is an elliptical annulus; every tooth owns an
-// angle on it, and rotation is the teeth marching around -- the same
-// projection the auger's helicoid used, with segments instead of a sweep.
-// The cone is a CONSEQUENCE: the outer ring splays (tips pull only 0.20 of
-// the ring radius toward the axis), the inner converges at 0.36, the centre
-// point sits on the axis. All rings share ONE painter sort -- sorting per
-// ring lets a front tooth of the outer ring vanish under a back tooth of the
-// inner one.
-static void ExcDrawBit(const ExcRig& r)
-{
-    const ExcVariant& v = ExcVar();
-    float bT = r.bitY - EXC_BIT_LEN;
-    float heat = ExcHeatAt(r.bitY);
-
-    // the dark body the teeth are set in, so they read against something
-    Vector2 o0 = {r.cx - EXC_DRILL_R - 1.6f, bT - 1.6f};
-    Vector2 o1 = {r.cx + EXC_DRILL_R + 1.6f, bT - 1.6f};
-    Vector2 o2 = {r.cx + EXC_DRILL_R * 0.22f, r.bitY + 1.2f};
-    Vector2 o3 = {r.cx - EXC_DRILL_R * 0.22f, r.bitY + 1.2f};
-    DrawTriangle(o0, o3, o2, DP_OUT); DrawTriangle(o0, o2, o1, DP_OUT);
-    Color body = DpSteel(0.16f, heat);
-    Vector2 b0 = {r.cx - EXC_DRILL_R + 1.2f, bT};
-    Vector2 b1 = {r.cx + EXC_DRILL_R - 1.2f, bT};
-    Vector2 b2 = {r.cx + EXC_DRILL_R * 0.18f, r.bitY - 1.6f};
-    Vector2 b3 = {r.cx - EXC_DRILL_R * 0.18f, r.bitY - 1.6f};
-    DrawTriangle(b0, b3, b2, body); DrawTriangle(b0, b2, b1, body);
-
-    struct Tooth { float a, f; int ring, idx; };
-    std::vector<Tooth> teeth;
-    for (int k = 0; k < 2; k++)
-    {
-        const ExcRing& rg = v.ring[k];
-        float step = 2.0f * PI / static_cast<float>(rg.n);
-        for (int i = 0; i < rg.n; i++)
-        {
-            float a = excSpin + k * step * 0.5f + i * step;
-            teeth.push_back({a, -cosf(a), k, i});
-        }
-    }
-    std::sort(teeth.begin(), teeth.end(),
-              [](const Tooth& p, const Tooth& q) { return p.f < q.f; });
-
-    for (const Tooth& t : teeth)
-    {
-        const ExcRing& rg = v.ring[t.ring];
-        bool front = t.f > 0.0f;
-        float bx = r.cx + rg.r * sinf(t.a);
-        float by = (bT + rg.y) - EXC_SQ * rg.r * cosf(t.a);
-        float sc = front ? 1.0f : 0.78f;
-        float inx = -sinf(t.a) * rg.r * rg.pull * sc;
-        float lt = 0.5f - 0.5f * sinf(t.a);              // light from upper-left
-        // Back teeth are REMAPPED brighter, not merely darkened: a plain dim
-        // sinks them into the body they stand on.
-        float shade = front ? 0.50f + 0.32f * lt + 0.12f * t.f
-                            : 0.15f + (0.48f + 0.30f * lt) * 0.44f;
-        if (front) ExcToothOutline(bx, by, rg.w * sc, rg.len * sc, inx);
-        ExcTooth(bx, by, rg.w * sc, rg.len * sc, inx,
-                  DpSteel(shade, front ? heat : heat * 0.6f));
-        if (front)
-        {
-            DrawLineEx({bx - rg.w * 0.30f, by + 1.0f},
-                       {bx + inx - rg.w * 0.06f, by + rg.len * 0.82f},
-                       1.0f, DpSteel(0.82f + 0.18f * lt, heat * 0.4f));
-            // one diamond speck per tooth, seeded so the grit rides its tooth
-            unsigned gs = (2654435761u * static_cast<unsigned>(t.ring * 31 + t.idx)) % 97u;
-            DrawRectangleRec({bx - 1.4f + (gs % 3u), by + 2.0f + (gs % 4u), 1.7f, 1.7f},
-                             DpSteel(0.94f, heat * 0.3f));
-        }
-    }
-    // the centre point: angle-free, always front, painted last
-    ExcToothOutline(r.cx, bT + v.tipY, v.tipW, v.tipLen, 0.0f);
-    ExcTooth(r.cx, bT + v.tipY, v.tipW, v.tipLen, 0.0f, DpSteel(0.56f, heat));
-    DrawLineEx({r.cx - v.tipW * 0.22f, bT + v.tipY + 1.4f},
-               {r.cx - v.tipW * 0.06f, bT + v.tipY + v.tipLen * 0.8f},
-               1.0f, DpSteel(0.92f, heat * 0.4f));
-}
-
-
-
-// variant is a list and never a branch.
-static void ExcDrawStackSeg(const ExcRig& r, int kind, float y0, float y1, float rad)
-{
-    float h = ExcHeatAt((y0 + y1) * 0.5f), hh = (y1 - y0);
-    if (kind == 0 || kind == 4)                       // step collar / hex joint
-    {
-        DrawRectangleRec({r.cx - rad - 2.0f, y0 - 1.5f, (rad + 2.0f) * 2.0f, hh + 3.0f}, DP_OUT);
-        for (float y = y0; y < y1; y += 1.4f)
-            DpBandedSlice(r.cx, y, rad, 1.8f, DP_JOINT_TONES, ExcHeatAt(y));
-        DrawRectangleRec({r.cx - rad, y0, rad * 2.0f, 1.6f}, Fade(WHITE, 0.34f));
-        DrawRectangleRec({r.cx - rad, y1 - 2.0f, rad * 2.0f, 2.0f}, Fade(BLACK, 0.45f));
-        if (kind == 4)                                // side facets say hexagonal
-        {
-            DrawTriangle({r.cx - rad, y0}, {r.cx - rad, y1}, {r.cx - rad + 4.0f, (y0 + y1) * 0.5f},
-                         Fade(BLACK, 0.35f));
-            DrawTriangle({r.cx + rad, y0}, {r.cx + rad - 4.0f, (y0 + y1) * 0.5f}, {r.cx + rad, y1},
-                         Fade(BLACK, 0.35f));
-        }
-    }
-    else if (kind == 1)                               // the compact's lower barrel
-    {
-        DrawRectangleRec({r.cx - rad - 2.0f, y0 - 1.5f, (rad + 2.0f) * 2.0f, hh + 3.0f}, DP_OUT);
-        for (float y = y0; y < y1; y += 1.4f)
-            DpBandedSlice(r.cx, y, rad, 1.8f, DP_CHUCK_TONES, ExcHeatAt(y));
-        DrawRectangleRec({r.cx - rad + 3.0f, y0 + 3.0f, 1.8f, hh - 6.0f}, Fade(BLACK, 0.30f));
-        DrawRectangleRec({r.cx + rad - 5.0f, y0 + 3.0f, 1.8f, hh - 6.0f}, Fade(BLACK, 0.30f));
-        DrawRectangleRec({r.cx - rad, (y0 + y1) * 0.5f - 0.8f, rad * 2.0f, 1.6f}, Fade(BLACK, 0.38f));
-    }
-    else if (kind == 2)                               // the vented grey housing
-    {
-        DrawRectangleRec({r.cx - rad - 2.0f, y0 - 2.0f, (rad + 2.0f) * 2.0f, hh + 4.0f}, DP_OUT);
-        DrawRectangleRec({r.cx - rad, y0, rad * 2.0f, hh}, DpSteel(0.34f, h * 0.5f));
-        DrawRectangleRec({r.cx - rad, y0, rad * 2.0f, 2.6f}, Fade(WHITE, 0.30f));
-        DrawRectangleRec({r.cx - rad, y1 - 2.6f, rad * 2.0f, 2.6f}, Fade(BLACK, 0.30f));
-        DrawRectangleRec({r.cx - rad * 0.52f - 1.6f, y0 + 4.0f, 3.2f, 6.0f}, Fade(BLACK, 0.5f));
-        DrawRectangleRec({r.cx + rad * 0.52f - 1.6f, y0 + 4.0f, 3.2f, 6.0f}, Fade(BLACK, 0.5f));
-    }
-    else if (kind == 3)                               // the amber stabiliser
-    {
-        DrawRectangleRec({r.cx - rad - 2.0f, y0 - 2.0f, (rad + 2.0f) * 2.0f, hh + 4.0f}, DP_OUT);
-        DrawRectangleRec({r.cx - rad, y0, rad * 2.0f, hh}, {217, 150, 47, 255});
-        DrawRectangleRec({r.cx - rad, y0, rad * 2.0f, 2.6f}, Fade(WHITE, 0.30f));
-        DrawRectangleRec({r.cx - rad, y1 - 2.6f, rad * 2.0f, 2.6f}, Fade(BLACK, 0.30f));
-        DrawRectangleRec({r.cx - rad * 0.42f - 1.8f, y0 + 3.0f, 3.6f, hh - 6.0f}, Fade(BLACK, 0.46f));
-        DrawRectangleRec({r.cx + rad * 0.42f - 1.8f, y0 + 3.0f, 3.6f, hh - 6.0f}, Fade(BLACK, 0.46f));
-        DrawRectangleRec({r.cx - rad + 2.5f, y0 + 2.0f, 2.4f, 2.4f}, {244, 198, 106, 255});
-        DrawRectangleRec({r.cx + rad - 4.9f, y0 + 2.0f, 2.4f, 2.4f}, {244, 198, 106, 255});
-        if (h > 0.02f)
-            DrawRectangleRec({r.cx - rad, y0, rad * 2.0f, hh},
-                             Fade(Color{255, 110, 30, 255}, std::min(0.5f, h * 0.5f)));
-    }
-    else                                              // the bundled-column section
-    {
-        DrawRectangleRec({r.cx - rad - 2.0f, y0 - 1.5f, (rad + 2.0f) * 2.0f, hh + 3.0f}, DP_OUT);
-        DrawRectangleRec({r.cx - rad, y0, rad * 2.0f, hh}, DpSteel(0.10f, h * 0.4f));
-        float cw = rad * 0.30f;
-        for (int k = -1; k <= 1; k++)
-            for (float y = y0 + 4.0f; y < y1 - 4.0f; y += 1.4f)
-                DpBandedSlice(r.cx + k * rad * 0.60f, y, cw, 1.8f, DP_ROD_TONES,
-                                ExcHeatAt(y));
-        for (float y = y0; y < y0 + 4.0f; y += 1.4f)
-            DpBandedSlice(r.cx, y, rad, 1.8f, DP_JOINT_TONES, ExcHeatAt(y));
-        for (float y = y1 - 4.0f; y < y1; y += 1.4f)
-            DpBandedSlice(r.cx, y, rad, 1.8f, DP_JOINT_TONES, ExcHeatAt(y));
-        DrawRectangleRec({r.cx - rad, y0, rad * 2.0f, 1.3f}, Fade(WHITE, 0.30f));
-        DrawRectangleRec({r.cx - rad, y1 - 1.6f, rad * 2.0f, 1.6f}, Fade(BLACK, 0.40f));
-    }
-}
-
-// The rig below the collar: slotted neck, rod with its joints, the variant's
-
-// fixed offsets above the lower works -- what is bolted together stays
-// bolted together as the hole deepens.
-static void ExcDrawString(const ExcRig& r, float topY)
-{
-    const ExcVariant& v = ExcVar();
-    float bitTop = r.bitY - EXC_BIT_LEN;
-    float stackTop = bitTop - ExcStackH();
-
-    // rod: silhouette then banded body, in thin slices so the taper stays
-    // banded. It runs from under the collar to the lower works.
-    float rodTopY = std::max(topY, r.surfY - 6.0f);
-    if (stackTop > rodTopY)
-    {
-        for (float y = rodTopY; y < stackTop; y += 1.4f)
-        {
-            float w = ExcRadAt(r, std::max(y, r.surfY + 0.1f)) + 1.8f;
-            DrawRectangleRec({r.cx - w, y, w * 2.0f, 2.1f}, DP_OUT);
-        }
-        for (float y = rodTopY; y < stackTop - 1.0f; y += 1.4f)
-        {
-            float w = ExcRadAt(r, std::max(y, r.surfY + 0.1f));
-            if (w < 0.7f) continue;
-            DpBandedSlice(r.cx, y, w, 1.8f, DP_ROD_TONES, ExcHeatAt(y));
-        }
-        for (int k = 1; k <= 3; k++)
-        {
-            float jy = stackTop - k * 78.0f;
-            if (jy < r.surfY + 10.0f) break;
-            ProsDrawJoint(r.cx, jy, ExcRadAt(r, jy) + 0.8f, false);
-        }
-    }
-
-    // the lower works, bottom-up from the bit
-    float y1 = bitTop;
-    for (int i = 0; i < v.nStack; i++)
-    {
-        float y0 = y1 - v.stack[i].h;
-        if (y1 > r.surfY + 2.0f) ExcDrawStackSeg(r, v.stack[i].kind, y0, y1, v.stack[i].r);
-        y1 = y0;
-    }
-    ExcDrawBit(r);
-}
-
-// The top works, following the concept sheet: a bevelled-lid motor box on the
-// sled, its mouth slot and state lamp, then the amber collar -- one dark mouth
-// slot on the compact, three lit vents on the heavy. Anchored just above the
-// surface and clamped to the clip, so it can NEVER be scissored away by a
-
-static void ExcDrawHead(float cx, float surfY, float clipTop,
-                         bool turning, bool cooling)
-{
-    const ExcVariant& v = ExcVar();
-    auto box = [](float x, float y, float w, float h, Color fill, bool bev)
-    {
-        DrawRectangleRec({x - 2.0f, y - 2.0f, w + 4.0f, h + 4.0f}, DP_OUT);
-        DrawRectangleRec({x, y, w, h}, fill);
-        if (bev)
-        {
-            DrawRectangleRec({x, y, w, 2.6f}, Fade(WHITE, 0.30f));
-            DrawRectangleRec({x, y, 2.6f, h}, Fade(WHITE, 0.14f));
-            DrawRectangleRec({x, y + h - 2.6f, w, 2.6f}, Fade(BLACK, 0.30f));
-            DrawRectangleRec({x + w - 2.6f, y, 2.6f, h}, Fade(BLACK, 0.22f));
-        }
-    };
-    float neckY = std::max(clipTop + v.boxH + v.lidH + v.collarH + 8.0f,
-                           surfY - 9.0f - EXC_NECK_H);
-    float collarY = neckY - v.collarH;
-    float boxY = collarY - v.boxH, lidY = boxY - v.lidH;
-
-    // base sled: the rig stands ON the ground rather than hovering over it
-    DrawRectangleRec({cx - v.boxW * 0.5f - 12.0f, surfY - 11.0f, v.boxW + 24.0f, 11.0f}, DP_OUT);
-    DrawRectangleRec({cx - v.boxW * 0.5f - 10.0f, surfY - 10.0f, v.boxW + 20.0f, 9.0f}, {28, 37, 48, 255});
-    DrawRectangleRec({cx - v.boxW * 0.5f - 10.0f, surfY - 10.0f, v.boxW + 20.0f, 2.2f}, Fade(WHITE, 0.18f));
-
-    // the bevelled lid: a trapezoid, so the box reads as a cast housing
-    Vector2 l0 = {cx - v.boxW * 0.34f - 2.0f, lidY - 2.0f};
-    Vector2 l1 = {cx + v.boxW * 0.34f + 2.0f, lidY - 2.0f};
-    Vector2 l2 = {cx + v.boxW * 0.5f + 4.0f, boxY + 1.0f};
-    Vector2 l3 = {cx - v.boxW * 0.5f - 4.0f, boxY + 1.0f};
-    DrawTriangle(l0, l3, l2, DP_OUT); DrawTriangle(l0, l2, l1, DP_OUT);
-    Vector2 m0 = {cx - v.boxW * 0.34f, lidY}, m1 = {cx + v.boxW * 0.34f, lidY};
-    Vector2 m2 = {cx + v.boxW * 0.5f + 2.0f, boxY}, m3 = {cx - v.boxW * 0.5f - 2.0f, boxY};
-    Color lid = DpSteel(0.62f);
-    DrawTriangle(m0, m3, m2, lid); DrawTriangle(m0, m2, m1, lid);
-    DrawRectangleRec({cx - v.boxW * 0.34f, lidY, v.boxW * 0.68f, 2.2f}, Fade(WHITE, 0.30f));
-
-    box(cx - v.boxW * 0.5f, boxY, v.boxW, v.boxH, {57, 66, 78, 255}, true);
-    DrawRectangleRec({cx - v.boxW * 0.5f + 6.0f, boxY + 5.0f, v.boxW - 12.0f, 1.4f}, Fade(BLACK, 0.35f));
-    DrawRectangleRec({cx - 0.7f, boxY + 5.0f, 1.4f, v.boxH - 10.0f}, Fade(BLACK, 0.35f));
-    DrawRectangleRec({cx - 7.0f, boxY + v.boxH - 8.0f, 14.0f, 4.6f}, {20, 26, 33, 255});
-    DrawRectangleRec({cx - 7.0f, boxY + v.boxH - 8.0f, 14.0f, 1.2f}, Fade(WHITE, 0.14f));
-    // the state lamp keeps its semantics: hot cooling, amber turning, cyan idle
-    DrawRectangleRec({cx + v.boxW * 0.5f - 10.2f, boxY + v.boxH - 9.2f, 7.4f, 7.4f}, DP_OUT);
-    DrawRectangleRec({cx + v.boxW * 0.5f - 9.0f, boxY + v.boxH - 8.0f, 5.0f, 5.0f},
-                     cooling ? Color{255, 90, 40, 255}
-                             : turning ? Color{255, 200, 77, 255}
-                                       : Color{80, 225, 255, 255});
-
-    // the amber collar -- the machine's signature colour (section 1.2)
-    box(cx - v.collarW * 0.5f, collarY, v.collarW, v.collarH, {217, 150, 47, 255}, true);
-    if (v.litVents)
-    {
-        for (int k = -1; k <= 1; k++)
-        {
-            DrawRectangleRec({cx + k * v.collarW * 0.16f - 2.4f, collarY + 2.5f, 4.8f, v.collarH - 5.0f},
-                             {122, 81, 21, 255});
-            DrawRectangleRec({cx + k * v.collarW * 0.16f - 1.2f, collarY + 3.5f, 2.4f, v.collarH - 7.0f},
-                             {244, 198, 106, 255});
-        }
-    }
-    else
-    {
-        DrawRectangleRec({cx - v.collarW * 0.30f, collarY + v.collarH * 0.5f - 1.8f,
-                          v.collarW * 0.60f, 3.6f}, {122, 81, 21, 255});
-        DrawRectangleRec({cx - v.collarW * 0.30f, collarY + v.collarH * 0.5f + 0.8f,
-                          v.collarW * 0.60f, 1.0f}, Fade(BLACK, 0.4f));
-    }
-    DrawRectangleRec({cx - v.collarW * 0.5f - 2.5f, collarY + 2.0f, 2.6f, 2.6f}, {244, 198, 106, 255});
-    DrawRectangleRec({cx + v.collarW * 0.5f - 0.1f, collarY + 2.0f, 2.6f, 2.6f}, {244, 198, 106, 255});
-
-    // the slotted box the string runs down through, standing on the sled
-    DrawRectangleRec({cx - EXC_NECK_R - 2.5f, neckY - 2.5f,
-                      (EXC_NECK_R + 2.5f) * 2.0f, EXC_NECK_H + 5.0f}, DP_OUT);
-    for (float y = neckY; y < neckY + EXC_NECK_H; y += 1.4f)
-        DpBandedSlice(cx, y, EXC_NECK_R, 1.8f, DP_CHUCK_TONES, ExcHeatAt(y));
-    DrawRectangleRec({cx - EXC_NECK_R, neckY, EXC_NECK_R * 2.0f, 2.2f}, Fade(WHITE, 0.24f));
-    DrawRectangleRec({cx - EXC_NECK_R, neckY + EXC_NECK_H - 2.6f,
-                      EXC_NECK_R * 2.0f, 2.6f}, Fade(BLACK, 0.40f));
-    int ns = v.litVents ? 3 : 4;
-    for (int i = 0; i < ns; i++)
-    {
-        float t = (i + 0.5f) / ns;
-        float sx = cx - EXC_NECK_R + t * EXC_NECK_R * 2.0f - 1.3f;
-        DrawRectangleRec({sx, neckY + 3.0f, 2.6f, EXC_NECK_H - 7.0f}, Fade(BLACK, 0.5f));
-        if (v.litVents)
-            DrawRectangleRec({sx + 0.4f, neckY + 4.0f, 1.8f, EXC_NECK_H - 9.0f},
-                             {244, 198, 106, 255});
-    }
-}
-
-// ---- the shaft itself ------------------------------------------------------
-// Sized so it reads as a volume rather than a bore: the rig is 30 px across
-// and the shaft is 64, in a strip 16 px wider than prospecting's -- a hole you
-// sink a machine down, not one you push a needle through. The extra width is
-// spent on ROCK, because the strata either side are what make a depth legible.
-static const float EXC_SHAFT_HALF = 32.0f;
-static const float EXC_SET_SPACING = 36.0f;   // timber sets down the walls
-
-static void ExcDrawShaft(const DockGeom& dg, float surfY, float faceY)
-{
-    float x0 = dg.cx - EXC_SHAFT_HALF, x1 = dg.cx + EXC_SHAFT_HALF;
-    float h = faceY - surfY;
-    if (h < 1.0f) return;
-
-    // the void
-    DrawRectangleRec({x0, surfY, x1 - x0, h}, {11, 9, 7, 255});
-
-    // Dressed walls, not ragged ones. A borehole's wall is broken rock and is
-    // drawn as jitter; a shaft's is cut to a line and held there, so it gets a
-    // straight face with a lit inner edge. That difference is most of what
-    // makes this read as built rather than drilled.
-    for (int s = -1; s <= 1; s += 2)
-    {
-        float wx = (s < 0) ? x0 : x1 - 7.0f;
-        DrawRectangleRec({wx, surfY, 7.0f, h}, {31, 27, 22, 255});
-        DrawRectangleRec({(s < 0) ? x0 + 6.0f : x1 - 7.0f, surfY, 1.4f, h},
-                         Fade(Color{198, 214, 232, 255}, 0.13f));
-    }
-    // the far wall darkens with depth, which is what gives the void a floor
-    for (int i = 0; i < 5; i++)
-    {
-        float t0 = i / 5.0f;
-        DrawRectangleRec({x0 + 7.0f, surfY + h * t0, (x1 - x0) - 14.0f, h / 5.0f + 1.0f},
-                         Fade(BLACK, 0.10f + 0.14f * t0));
-    }
-
-    // Sets: the timbering that holds a shaft open. Spaced by a fixed pixel
-    // pitch rather than by depth, because they are structure, not scale.
-    for (float y = surfY + EXC_SET_SPACING; y < faceY - 6.0f; y += EXC_SET_SPACING)
-    {
-        DrawRectangleRec({x0 + 5.0f, y, (x1 - x0) - 10.0f, 4.6f}, {24, 31, 40, 255});
-        DrawRectangleRec({x0 + 5.0f, y, (x1 - x0) - 10.0f, 1.3f}, Fade(WHITE, 0.16f));
-        DrawRectangleRec({x0 + 5.0f, y + 3.6f, (x1 - x0) - 10.0f, 1.0f}, Fade(BLACK, 0.45f));
-    }
-
-    // the face: the floor the rig is standing on and cutting into
-    DrawRectangleRec({x0 + 7.0f, faceY - 3.0f, (x1 - x0) - 14.0f, 3.0f}, {46, 40, 32, 255});
-    DrawRectangleRec({x0 + 7.0f, faceY - 3.0f, (x1 - x0) - 14.0f, 1.2f}, Fade(WHITE, 0.10f));
-}
-
-// ---- the dock's depth axis -------------------------------------------------
-// Phase 1 builds it standalone; phase 3 swaps this for DockFromBlock once the
-// block model arrives. The bands are spaced EVENLY on purpose -- that is what
-// the plate stack will hand over, so the swap changes no pixels. YOf then
-// interpolates within a band by true metre fraction, exactly as it does for
-// prospecting, which is what keeps a depth in one panel level with the same
-// depth in the other.
-static DockGeom ExcDockEven(float x, float w, float top, float bottom)
-{
-    DockGeom d;
-    d.x = x; d.w = w; d.cx = x + w * 0.5f;
-    float span = (bottom - top) / 4.0f;
-    for (int L = 0; L < 5; L++) d.bandTop[L] = top + span * L;
-    return d;
-}
-
-// ---- the whole strip -------------------------------------------------------
-static void ExcDrawShaftDock(ExcavationSystem* es, const DockGeom& dg,
-                             float clipTop, float clipBot,
-                             const Font& bodyFont, float sp, float fsSmall,
-                             const Texture2D* strata)
-{
-    float surfY = dg.bandTop[0];
-    int dIdx = std::clamp(static_cast<int>(es->selectedDepth), 0, 3);
-
-    // The face sits at the CENTRE of the worked layer, matching prospecting's
-    // PlateTargetM: aiming at a layer means working inside it, never on the
-    // boundary, where the depth would belong to the layer above.
-    float faceM = LAYER_CENTRE_M[dIdx];
-    float faceY = dg.YOf(faceM);
-
-    // Tier buys the heavier rig, so an upgrade is a thing you SEE in the bar.
-    excVariantIdx = es->GetTier() >= 2 ? 1 : 0;
-
-    // Drive the machine from the work it actually did last tick.
-    const DigResult& lr = es->GetLastResult();
-    float pace = std::max(0.0f, lr.effectivePace);
-    bool working = pace > 0.001f;
-    bool throttled = lr.throttledByPower;
-    float dt = GetFrameTime();
-
-    excSpin -= (working ? (2.0f + 7.0f * pace) : 0.0f) * dt;
-    // Heat is integrated on the dig tick, not here: it is a consequence of
-    // work, and the renderer only gets two frames in a headless preview.
-    excHeatAmt = es->bitHeat;
-    excHeatBitY = faceY;
-
-    DisplayScale_BeginScissor(static_cast<int>(dg.x), static_cast<int>(clipTop),
-                              static_cast<int>(dg.w), static_cast<int>(clipBot - clipTop));
-
-    // sky
-    DrawRectangleRec({dg.x, clipTop, dg.w, surfY - clipTop}, {10, 16, 24, 255});
-    dpGrain = 3;
-    for (int i = 0; i < 8; i++)
-        DrawRectangleRec({dg.x + DpRnd() * dg.w,
-                          clipTop + DpRnd() * std::max(1.0f, surfY - clipTop - 8.0f),
-                          1.4f, 1.4f}, Fade(Color{200, 220, 240, 255}, 0.5f));
-
-    // The rock: the same four generated textures the plates wear, so the band
-    // here and the plate beside it are one rock rather than two palettes.
-    for (int L = 0; L < 4; L++)
-    {
-        float y0 = dg.bandTop[L], y1 = dg.bandTop[L + 1];
-        if (strata != nullptr && strata[L].id != 0)
-        {
-            Color tint = { static_cast<unsigned char>(std::min(255, DP_ROCK_COL[L].r * 2)),
-                           static_cast<unsigned char>(std::min(255, DP_ROCK_COL[L].g * 2)),
-                           static_cast<unsigned char>(std::min(255, DP_ROCK_COL[L].b * 2)),
-                           255 };
-            float k = static_cast<float>(RockTexture::SIZE) / DP_ROCK_TEX_PX;
-            float off = static_cast<float>(L) * 41.0f;
-            DrawTexturePro(strata[L], {0.0f, off, dg.w * k, (y1 - y0) * k},
-                           {dg.x, y0, dg.w, y1 - y0}, {0.0f, 0.0f}, 0.0f, tint);
-        }
-        else
-        {
-            DrawRectangleRec({dg.x, y0, dg.w, y1 - y0}, DP_ROCK_COL[L]);
-        }
-        DrawRectangleRec({dg.x, y0, dg.w, 2.0f}, DP_ROCK_EDGE[L]);
-    }
-    DrawRectangleRec({dg.x, surfY - 1.8f, dg.w, 2.0f}, {74, 85, 96, 255});
-
-    // Depth figures down the right edge, as the borehole strip has them --
-    // now actually as it has them: five figures, so the strip states the
-    // depth of its own floor instead of trailing off at the last boundary,
-    // and in the shared dim-text token rather than a local RGB.
-    for (int L = 0; L <= 4; L++)
-    {
-        const char* t = TextFormat("%d", static_cast<int>(L == 4 ? FULL_COLUMN_M
-                                                                : LayerTopM(L)));
-        float tw = MeasureTextEx(bodyFont, t, fsSmall, sp).x;
-        DrawTextEx(bodyFont, t, {dg.x + dg.w - tw - 4.0f, dg.bandTop[L] + 3.0f},
-                   fsSmall, sp, Fade(EXT_DIM_TEXT, 0.9f));
-    }
-
-    ExcDrawShaft(dg, surfY, faceY);
-
-    // spoil at the collar: what the shaft took out has to be somewhere
-    DrawEllipse(static_cast<int>(dg.cx - EXC_SHAFT_HALF - 12.0f),
-                static_cast<int>(surfY - 1.0f), 15.0f, 6.0f, {70, 62, 49, 255});
-    DrawEllipse(static_cast<int>(dg.cx + EXC_SHAFT_HALF + 12.0f),
-                static_cast<int>(surfY - 1.0f), 15.0f, 6.0f, {70, 62, 49, 255});
-
-    ExcRig rig;
-    rig.cx = dg.cx; rig.surfY = surfY; rig.bitY = faceY;
-    ExcDrawString(rig, clipTop + 4.0f);
-    ExcDrawHead(dg.cx, surfY, clipTop, working, throttled);
-
-    // the glow at the face -- the one overlay this style allows (3.3)
-    if (excHeatAmt > 0.02f)
-    {
-        DrawCircleGradient({dg.cx, faceY}, 46.0f,
-                           Fade(Color{255, 110, 30, 255}, 0.34f * excHeatAmt),
-                           Fade(Color{255, 110, 30, 255}, 0.0f));
-    }
-
-    EndScissorMode();
-
-    // The border: solid on three sides, DASHED on the edge that FACES THE
-    // MODEL -- the cut mark the rock passes under (style guide 9.1). That is
-    // the LEFT edge here, as it is in the borehole strip: the model sits to
-    // the left of both. This dashed the TOP, which marks nothing, and framed
-    // itself in DP_OUT -- a near-black outline colour, so on a near-black
-    // panel the strip had no visible frame at all while its twin did.
-    DrawLineEx({dg.x, clipTop}, {dg.x + dg.w, clipTop}, 1.0f, EXT_PANEL_BORDER);
-    DrawLineEx({dg.x, clipBot}, {dg.x + dg.w, clipBot}, 1.0f, EXT_PANEL_BORDER);
-    DrawLineEx({dg.x + dg.w, clipTop}, {dg.x + dg.w, clipBot}, 1.0f, EXT_PANEL_BORDER);
-    DpDashed({dg.x, clipTop}, {dg.x, clipBot}, 4.0f, 5.0f, 0.0f, 1.0f,
-             Fade(EXT_PANEL_BORDER, 0.9f));
-
-    DrawTextEx(bodyFont, "SHAFT", {dg.x + 5.0f, clipBot - 13.0f}, fsSmall, sp,
-               EXT_DIM_TEXT);
-}
-
-
-
-// A horizontal slider. Returns true while being dragged, and writes through
-// `value`. IMGUI-style: drawn and hit-tested in one pass.
-static bool ExcSlider(Rectangle track, float& value, float minValue, float maxValue,
-                      Vector2 mouse, Color accent, bool enabled)
-{
-    float span = maxValue - minValue;
-    if (span <= 0.0f) span = 1.0f;
-
-    float t = (value - minValue) / span;
-    t = t < 0.0f ? 0.0f : (t > 1.0f ? 1.0f : t);
-
-    bool hover = CheckCollisionPointRec(mouse, {track.x - 6.0f, track.y - 9.0f,
-                                                track.width + 12.0f, track.height + 18.0f});
-    bool dragging = enabled && hover && IsMouseButtonDown(MOUSE_BUTTON_LEFT);
-
-    if (dragging)
-    {
-        t = (mouse.x - track.x) / track.width;
-        t = t < 0.0f ? 0.0f : (t > 1.0f ? 1.0f : t);
-        value = minValue + t * span;
-    }
-
-    Color line = enabled ? Fade(accent, 0.30f) : Fade(EXT_DIM_TEXT, 0.25f);
-    Color fill = enabled ? accent : EXT_DIM_TEXT;
-
-    DrawRectangleRounded(track, 1.0f, 4, line);
-    DrawRectangleRounded({track.x, track.y, track.width * t, track.height}, 1.0f, 4,
-                         Fade(fill, 0.85f));
-
-    // Knob: bigger while held, so a touch press is visibly acknowledged.
-    float knobR = dragging ? 7.0f : (hover && enabled ? 6.0f : 5.0f);
-    Vector2 knob = {track.x + track.width * t, track.y + track.height * 0.5f};
-    DrawCircleV(knob, knobR, enabled ? fill : EXT_DIM_TEXT);
-    DrawCircleV(knob, knobR * 0.45f, EXT_PANEL_BG);
-
-    return dragging;
-}
-
-void RenderManager::DrawExcavationPanel(Unit* unit, int x, int y, int w, int h)
-{
-    const Font& headerFont = fontsLoaded ? uiHeaderFont : GetFontDefault();
-    const Font& bodyFont = fontsLoaded ? uiFont : GetFontDefault();
-    float sp = 1.0f;
-    int padding = EXT_GAP + 14;
-    float px = static_cast<float>(x + padding);
-    float pw = static_cast<float>(w - padding * 2);
-    Vector2 mouse = ColonyGetMousePosition();
-
-    if (!unit->HasExcavationSystem() || !unit->HasProspectingSystem())
-    {
-        DrawTextEx(headerFont, "No excavation system.", {px, static_cast<float>(y + padding)},
-                   FS(14.0f), sp, EXT_DIM_TEXT);
-        return;
-    }
-
-    ExcavationSystem* es = unit->GetExcavationSystem();
-    ProspectingSystem* ps = unit->GetProspectingSystem();
-
-    // Make the displayed state coherent before drawing any of it: a target this
-    // ground actually holds, and the machine AUTO would really pick. Without
-    // this the panel shows the constructor's defaults until the first dig tick.
-    es->SyncToGround(*ps);
-    const ProspectingGrid& grid = ps->GetGrid();
-    const SiteView& site = es->GetSite();
-    const EstimateEngine& estimator = es->GetEstimator();
-    const DigSite& worked = es->GetWorked();
-
-    // --- Header ---
-    float yPos = static_cast<float>(y + padding);
-    ExtDrawIcon(ExtIcon::EXCAVATOR, px + 10.0f, yPos + 10.0f, 10.0f, EXT_ACCENT_CYAN);
-    DrawTextEx(headerFont, "EXCAVATION", {px + 28.0f, yPos + 1.0f}, FS(15.0f), sp, EXT_TEXT);
-
-    // Machine name, right-aligned, so the active tool is readable at a glance
-    // even when the bay is scrolled out of the eye's path.
-    const Machine& active = es->GetActiveMachine();
-    const char* machineLabel = TextFormat("%s%s", es->autoMachine ? "AUTO  " : "", active.displayName);
-    float mlW = MeasureTextEx(bodyFont, machineLabel, FS(10.0f), sp).x;
-    DrawTextEx(bodyFont, machineLabel, {px + pw - mlW, yPos + 4.0f}, FS(10.0f), sp,
-               es->autoMachine ? EXT_DIM_TEXT : EXT_ACCENT_CYAN);
-
-    yPos += 30.0f;
-    float contentY = yPos;
-    float contentH = static_cast<float>(y + h - padding) - yPos - 34.0f;   // leave the readout strip
-
-    int gridSize = grid.GetGridSize();
-
-    // =======================================================================
-    // Left: the ground, as the block model
-    // =======================================================================
-    // The same instrument prospecting reads its survey off, asked a different
-    // question: the plates are shaded by the estimated yield of the resource
-    // being TARGETED, not the cell's richest element. Same stack, same lift
-    // law, same four rocks -- so a depth here is the same depth there.
-    //
-    // Two overlays prospecting has no reason to draw: excavation's OWN reach
-    // ring (its tier, never prospecting's -- hauling distance is not
-    // instrument range, and that asymmetry is where the module's gamble
-    // lives), and the ground already worked out.
-    if (!strataLoaded) LoadStrataTextures();
-
-    float dockW = 120.0f;                 // wider than the borehole strip: a shaft
-    float modelW = pw * 0.60f - dockW;
-    float modelH = contentH - 30.0f;
-    float gridX = px;
-    float gridY = contentY;
-
-    BlockModelGeom geom = MakeBlockGeom(gridSize, gridX, gridY, modelW, modelH);
-    DockGeom dock = DockFromBlock(geom, gridX + modelW + 6.0f, dockW);
-    {
-        // The rig's head needs sky, for the same reason the auger's does.
-        float sky = dock.bandTop[0] - contentY;
-        if (sky < 64.0f)
-        {
-            float push = 64.0f - sky;
-            geom = MakeBlockGeom(gridSize, gridX, gridY + push, modelW, modelH - push);
-            dock = DockFromBlock(geom, gridX + modelW + 6.0f, dockW);
-        }
-    }
-
-    // ONE estimate field for the whole stack. The per-cell scalar path is
-    // O(N^4) and cost 55 ms/frame at 16x16 -- at 32 it would be 16x worse.
-    // One grade scale across all four plates, so a barren layer stays visibly
-    // flatter than the ore instead of being normalised up to match it.
-    std::vector<std::vector<BlockCell>> layers(4);
-    float maxGrade = 0.0001f;
-    EstimateField field = BuildEstimateField(grid, es->targetResource);
-    for (int L = 0; L < 4; L++)
-    {
-        layers[L].resize(gridSize * gridSize);
-        for (int gy = 0; gy < gridSize; gy++)
-        {
-            for (int gx = 0; gx < gridSize; gx++)
-            {
-                BlockCell& c = layers[L][gy * gridSize + gx];
-                c.grade = field.GradeAt(gx, gy, L);
-                c.cls = GetResourceClass(field.ConfidenceAt(gx, gy, L));
-                maxGrade = std::max(maxGrade, c.grade);
-            }
-        }
-    }
-    for (int L = 0; L < 4; L++)
-    {
-        float top = 0.0f;
-        for (int j = 0; j <= gridSize; j++)
-            for (int i = 0; i <= gridSize; i++)
-                top = std::max(top, BlockCornerLift(layers[L], gridSize, maxGrade,
-                                                   geom.relief, i, j));
-        geom.plateDrop[L] = top;
-    }
-
-    auto LiftAt = [&](int L, int i, int j)
-    {
-        return BlockCellLift(layers[L], gridSize, maxGrade, geom.relief, i, j);
-    };
-
-    // Pick BEFORE drawing: plate brightness depends on the hover, and reading
-    // it afterwards lights the wrong layer for a frame.
-    BlockPickGeom pick;
-    pick.originX = geom.originX; pick.originY = geom.originY;
-    pick.tileX = geom.tileX;     pick.tileY = geom.tileY;
-    pick.gap = geom.gap;         pick.size = gridSize;
-    int hovL = -1, hovX = -1, hovY = -1;
-    for (int L = 0; L < 4 && hovL < 0; L++)
-    {
-        int pi = 0, pj = 0;
-        if (!BlockPickCell(pick, L, mouse.x, mouse.y - geom.plateDrop[L],
-                           [&](int i, int j) { return LiftAt(L, i, j); }, pi, pj)) continue;
-        hovL = L; hovX = pi; hovY = pj;
-    }
-    if (hovL < 0 && es->previewHoverLayer >= 0)
-    {
-        hovL = std::clamp(es->previewHoverLayer, 0, 3);
-        hovX = gridSize / 2; hovY = gridSize / 2;
-    }
-
-    int workedDepth = std::clamp(static_cast<int>(es->selectedDepth), 0, 3);
-    es->UpdatePlateLight(hovL, workedDepth, GetFrameTime());
-
-    static const char* excDepthLabels[4] = {"0 m", "12 m", "34 m", "68 m"};
-    static const char* excLevelLabels[4] = {"SURFACE", "SHALLOW", "MID", "DEEP"};
-
-    // The plate being worked rim-lights, on the same 12.6 rad/s clock the
-    // other instruments pulse on -- an unsynced phase reads as two panels.
-    // The SAME clock prospecting pulses on. Wall-clock here meant the two
-    // block models drifted apart, and a headless preview could not be diffed
-    // between builds because every run drew a different phase.
-    float rimPulse = 0.45f + 0.25f * sinf(ps->gameTime * 12.6f);
-    for (int L = 0; L < 4; L++)
-    {
-        const Texture2D* tile = (strataLoaded && strataTex[L].id != 0)
-                              ? &strataTex[L] : nullptr;
-        bool canWork = site.CanWorkDepth(static_cast<DepthLayer>(L));
-        // A depth this tier cannot work is still DRAWN, just held back: the
-        // player should see the ground waiting for them, not a gap.
-        float light = es->plateLight[L] * (canWork ? 1.0f : 0.42f);
-        DrawBlockLayer(geom, layers[L], L, maxGrade, light, bodyFont, sp,
-                           excDepthLabels[L],
-                           canWork ? excLevelLabels[L]
-                                   : TextFormat("%s  LOCKED", excLevelLabels[L]),
-                           nullptr, nullptr, tile,
-                           L == workedDepth ? rimPulse : 0.0f);
-    }
-
-    // ---- excavation's reach ---------------------------------------------
-    // A centred square that excavation's OWN tier sizes. Drawn as a polyline
-    // along the boundary so it rides the lifted surface instead of cutting
-    // through it, the same way the active-plate rim does.
-    //
-    // DASHED, because the active-plate rim is already a solid amber square on
-    // the worked plate and two solid amber squares on one plate read as one
-    // shape with a mistake in it. A dash says "limit" where a solid line says
-    // "this one" -- same colour, different grammar.
-    {
-        int reach = GetReachForTier(es->GetTier());
-        int r0 = (gridSize - reach) / 2, r1 = r0 + reach;
-        for (int L = 0; L < 4; L++)
-        {
-            Color ring = Fade(Color{228, 164, 74, 255},
-                              L == workedDepth ? 0.55f : 0.16f);
-            auto Edge = [&](int ax, int ay, int bx, int by)
-            {
-                int steps = std::max(std::abs(bx - ax), std::abs(by - ay));
-                Vector2 prev = {0.0f, 0.0f};
-                for (int k = 0; k <= steps; k++)
-                {
-                    float t = static_cast<float>(k) / std::max(1, steps);
-                    float fx = ax + (bx - ax) * t, fy = ay + (by - ay) * t;
-                    float lift = BlockCornerLift(layers[L], gridSize, maxGrade, geom.relief,
-                                                static_cast<int>(fx), static_cast<int>(fy));
-                    Vector2 q = geom.Iso(fx, fy, L, lift);
-                    if (k > 0 && (k % 2) == 1) DrawLineEx(prev, q, 1.2f, ring);
-                    prev = q;
-                }
-            };
-            Edge(r0, r0, r1, r0); Edge(r1, r0, r1, r1);
-            Edge(r1, r1, r0, r1); Edge(r0, r1, r0, r0);
-        }
-    }
-
-    // ---- the spot being worked, and the one under the pointer -------------
-    auto CellOutline = [&](int L, int i, int j, Color col, float th)
-    {
-        float lift = LiftAt(L, i, j);
-        Vector2 a = geom.Iso(static_cast<float>(i),     static_cast<float>(j),     L, lift);
-        Vector2 b = geom.Iso(static_cast<float>(i + 1), static_cast<float>(j),     L, lift);
-        Vector2 c = geom.Iso(static_cast<float>(i + 1), static_cast<float>(j + 1), L, lift);
-        Vector2 d = geom.Iso(static_cast<float>(i),     static_cast<float>(j + 1), L, lift);
-        DrawLineEx(a, b, th, col); DrawLineEx(b, c, th, col);
-        DrawLineEx(c, d, th, col); DrawLineEx(d, a, th, col);
-    };
-    {
-        int sx = std::clamp(es->selectedSpotX, 0, gridSize - 1);
-        int sy = std::clamp(es->selectedSpotY, 0, gridSize - 1);
-        CellOutline(workedDepth, sx, sy, EXT_ACCENT_CYAN, 1.8f);
-        Vector2 dot = geom.Iso(sx + 0.5f, sy + 0.5f, workedDepth,
-                               LiftAt(workedDepth, sx, sy));
-        DrawCircleV(dot, 3.6f, Fade(DP_OUT, 0.85f));
-        DrawCircleV(dot, 2.2f, EXT_ACCENT_CYAN);
-    }
-    int lockedHoverX = -1, lockedHoverY = -1;
-    if (hovL >= 0)
-    {
-        bool inReach = site.IsInReach(hovX, hovY);
-        bool ok = inReach && site.CanWorkDepth(static_cast<DepthLayer>(hovL));
-        // The tooltip at the foot of the panel names the tier that would
-        // reach here, so out-of-range ground explains itself rather than
-        // just refusing the click.
-        if (!inReach) { lockedHoverX = hovX; lockedHoverY = hovY; }
-        CellOutline(hovL, hovX, hovY, Fade(ok ? PROS_HOVER_BORDER
-                                              : Color{255, 90, 40, 255}, 0.9f), 1.2f);
-        // Clicking a plate picks BOTH the spot and the depth. The plate is the
-        // depth -- which is what let the separate depth row go.
-        if (IsMouseButtonPressed(MOUSE_BUTTON_LEFT) && ok)
-        {
-            es->selectedSpotX = hovX;
-            es->selectedSpotY = hovY;
-            es->selectedDepth = static_cast<DepthLayer>(hovL);
-        }
-    }
-
-    // ---- legend ----------------------------------------------------------
-    {
-        const char* targetLabel = ResourceTypeToString(es->targetResource);
-        float legendY = gridY + modelH + 2.0f;
-        // Right group first, then the left text is given whatever is left --
-        // at this width a fixed split collided the two.
-        const char* reachTxt = TextFormat("REACH %d", site.GetReach());
-        float reachW = MeasureTextEx(bodyFont, reachTxt, FS(8.0f), sp).x;
-        float rx = gridX + modelW - reachW;
-        DrawTextEx(bodyFont, reachTxt, {rx, legendY}, FS(8.0f), sp,
-                   Fade(Color{228, 164, 74, 255}, 0.85f));
-        DrawTextEx(bodyFont, TextFormat("relief = est. %s left", targetLabel),
-                   {gridX, legendY}, FS(8.5f), sp, EXT_DIM_TEXT);
-    }
-
-    // =======================================================================
-    // Centre: the shaft
-    // =======================================================================
-    ExcDrawShaftDock(es, dock, contentY, dock.bandTop[4] + 18.0f,
-                     bodyFont, sp, FS(7.5f), strataLoaded ? strataTex : nullptr);
-
-    // =======================================================================
-    // Right: the controls
-    // =======================================================================
-    float ctrlX = dock.x + dock.w + 15.0f;
-    float ctrlW = px + pw - ctrlX;
-    float cy = contentY;
-
-    // --- Target ---
-    DrawTextEx(bodyFont, "TARGET", {ctrlX, cy}, FS(9.0f), sp, EXT_DIM_TEXT);
-    cy += 14.0f;
-
-    // The resources this ground actually holds, so the row is never a list of
-    // things that are not there.
-    std::vector<ResourceType> targets;
-    for (const auto& [type, fraction] : grid.GetGroundTruth(es->selectedSpotX,
-                                                            es->selectedSpotY,
-                                                            es->selectedDepth))
-    {
-        if (fraction > 0.02f) targets.push_back(type);
-    }
-    if (targets.empty()) targets.push_back(es->targetResource);
-
-    float tbW = std::min(58.0f, (ctrlW - 6.0f) / std::max<size_t>(1, targets.size()) - 4.0f);
-    for (size_t i = 0; i < targets.size(); i++)
-    {
-        Rectangle tb = {ctrlX + i * (tbW + 4.0f), cy, tbW, 20.0f};
-        bool isSelected = (targets[i] == es->targetResource);
-        bool hover = CheckCollisionPointRec(mouse, tb);
-
-        DrawRectangleRounded(tb, 0.3f, 4,
-                             isSelected ? Fade(EXT_ACCENT_CYAN, 0.16f) : EXT_PANEL_BG2);
-        if (isSelected)
-        {
-            DrawRectangleRoundedLinesEx(tb, 0.3f, 4, 1.0f, Fade(EXT_ACCENT_CYAN, 0.8f));
-        }
-
-        const char* name = ResourceTypeToString(targets[i]);
-        float nw = MeasureTextEx(bodyFont, name, FS(9.0f), sp).x;
-        DrawTextEx(bodyFont, name, {tb.x + (tb.width - nw) * 0.5f, tb.y + 5.0f},
-                   FS(9.0f), sp, isSelected ? EXT_ACCENT_CYAN : EXT_DIM_TEXT);
-
-        if (hover && IsMouseButtonPressed(MOUSE_BUTTON_LEFT))
-        {
-            es->targetResource = targets[i];
-        }
-    }
-    cy += 30.0f;
-
-    // --- Pace ---
-    DrawTextEx(bodyFont, "PACE", {ctrlX, cy}, FS(9.0f), sp, EXT_DIM_TEXT);
-    const char* paceValue = TextFormat("%.2f / %.2f", es->pace, active.paceCeiling);
-    float pvW = MeasureTextEx(bodyFont, paceValue, FS(9.0f), sp).x;
-    DrawTextEx(bodyFont, paceValue, {ctrlX + ctrlW - pvW, cy}, FS(9.0f), sp, EXT_TEXT);
-    cy += 14.0f;
-    ExcSlider({ctrlX, cy, ctrlW, 6.0f}, es->pace, 0.0f, active.paceCeiling,
-              mouse, EXT_ACCENT_CYAN, true);
-    cy += 12.0f;
-    DrawTextEx(bodyFont, "harder digs more, and dirtier", {ctrlX, cy}, FS(8.0f), sp,
-               Fade(EXT_DIM_TEXT, 0.7f));
-    cy += 20.0f;
-
-    // --- Power cap ---
-    DrawTextEx(bodyFont, "POWER CAP", {ctrlX, cy}, FS(9.0f), sp, EXT_DIM_TEXT);
-    const char* capValue = es->powerCap <= 0.0f ? "uncapped"
-                                                : TextFormat("%.1f kW", es->powerCap);
-    float cvW = MeasureTextEx(bodyFont, capValue, FS(9.0f), sp).x;
-    DrawTextEx(bodyFont, capValue, {ctrlX + ctrlW - cvW, cy}, FS(9.0f), sp,
-               es->powerCap > 0.0f ? EXT_ACCENT_GOLD : EXT_TEXT);
-    cy += 14.0f;
-    ExcSlider({ctrlX, cy, ctrlW, 6.0f}, es->powerCap, 0.0f, 40.0f,
-              mouse, EXT_ACCENT_GOLD, true);
-    cy += 22.0f;
-
-    // --- Automation ---
-    DrawTextEx(bodyFont, "AUTOMATION", {ctrlX, cy}, FS(9.0f), sp, EXT_HEADER_COLOR);
-    cy += 14.0f;
-
-    AiLevel maxLevel = es->MaxAiLevel();
-    float aiW = (ctrlW - 9.0f) / 4.0f;
-    for (int i = 0; i < 4; i++)
-    {
-        AiLevel level = static_cast<AiLevel>(i);
-        Rectangle ab = {ctrlX + i * (aiW + 3.0f), cy, aiW, 19.0f};
-
-        // OFF is always available -- taking control back is never gated.
-        bool available = (level == AiLevel::OFF) || (i <= static_cast<int>(maxLevel));
-        bool isSelected = (es->aiLevel == level);
-        bool hover = CheckCollisionPointRec(mouse, ab);
-
-        Color fill = isSelected ? Fade(EXT_ACCENT_GREEN, 0.16f) : EXT_PANEL_BG2;
-        if (!available) fill = Fade(EXT_PANEL_BG2, 0.4f);
-        DrawRectangleRounded(ab, 0.3f, 4, fill);
-        if (isSelected)
-        {
-            DrawRectangleRoundedLinesEx(ab, 0.3f, 4, 1.0f, Fade(EXT_ACCENT_GREEN, 0.85f));
-        }
-
-        const char* name = AutoPilot::LevelName(level);
-        float nw = MeasureTextEx(bodyFont, name, FS(7.5f), sp).x;
-        Color textColor = !available ? Fade(EXT_DIM_TEXT, 0.4f)
-                                     : (isSelected ? EXT_ACCENT_GREEN : EXT_DIM_TEXT);
-        DrawTextEx(bodyFont, name, {ab.x + (ab.width - nw) * 0.5f, ab.y + 5.0f},
-                   FS(7.5f), sp, textColor);
-
-        if (hover && available && IsMouseButtonPressed(MOUSE_BUTTON_LEFT))
-        {
-            es->aiLevel = level;
-        }
-    }
-    cy += 22.0f;
-
-    // What the current level does, and what handing over costs.
-    DrawTextEx(bodyFont, AutoPilot::LevelDescription(es->aiLevel), {ctrlX, cy},
-               FS(8.0f), sp, Fade(EXT_DIM_TEXT, 0.8f));
-    cy += 11.0f;
-
-    float aiEff = AutoPilot::EfficiencyFor(es->aiLevel);
-    if (aiEff < 1.0f)
-    {
-        DrawTextEx(bodyFont, TextFormat("costs %.0f%% output vs deciding yourself",
-                                        (1.0f - aiEff) * 100.0f),
-                   {ctrlX, cy}, FS(8.0f), sp, Fade(EXT_ACCENT_GOLD, 0.8f));
-    }
-    cy += 18.0f;
-
-    // --- Machine bay ---
-    DrawTextEx(bodyFont, "MACHINE BAY", {ctrlX, cy}, FS(9.0f), sp, EXT_HEADER_COLOR);
-
-    Rectangle autoChip = {ctrlX + ctrlW - 52.0f, cy - 4.0f, 52.0f, 17.0f};
-    bool autoHover = CheckCollisionPointRec(mouse, autoChip);
-    DrawRectangleRounded(autoChip, 0.4f, 4,
-                         es->autoMachine ? Fade(EXT_ACCENT_GREEN, 0.18f) : EXT_PANEL_BG2);
-    DrawRectangleRoundedLinesEx(autoChip, 0.4f, 4, 1.0f,
-                                es->autoMachine ? Fade(EXT_ACCENT_GREEN, 0.8f)
-                                                : Fade(EXT_DIM_TEXT, 0.5f));
-    const char* autoLabel = es->autoMachine ? "AUTO ON" : "AUTO OFF";
-    float alW = MeasureTextEx(bodyFont, autoLabel, FS(7.5f), sp).x;
-    DrawTextEx(bodyFont, autoLabel,
-               {autoChip.x + (autoChip.width - alW) * 0.5f, autoChip.y + 4.0f}, FS(7.5f), sp,
-               es->autoMachine ? EXT_ACCENT_GREEN : EXT_DIM_TEXT);
-    if (autoHover && IsMouseButtonPressed(MOUSE_BUTTON_LEFT))
-    {
-        es->autoMachine = !es->autoMachine;
-    }
-    cy += 20.0f;
-
-    // Two columns -- six machines in one column overflows the card.
-    float cardW = (ctrlW - 6.0f) * 0.5f;
-    for (int i = 0; i < EXC_MACHINE_TABLE_SIZE; i++)
-    {
-        MachineId id = static_cast<MachineId>(i);
-        const Machine& m = DigEngine::GetMachine(id);
-
-        int col = i % 2;
-        int row = i / 2;
-        Rectangle card = {ctrlX + col * (cardW + 6.0f), cy + row * 34.0f, cardW, 30.0f};
-
-        bool available = es->IsMachineAvailable(id);
-        bool isActive = (es->activeMachine == id);
-        bool hover = CheckCollisionPointRec(mouse, card);
-        bool pressed = hover && available && IsMouseButtonDown(MOUSE_BUTTON_LEFT);
-
-        Color fill = EXT_PANEL_BG2;
-        if (!available) fill = Fade(EXT_PANEL_BG2, 0.4f);
-        else if (pressed) fill = Fade(EXT_ACCENT_CYAN, 0.28f);
-        else if (isActive) fill = Fade(EXT_ACCENT_CYAN, 0.16f);
-
-        DrawRectangleRounded(card, 0.25f, 4, fill);
-        if (isActive)
-        {
-            DrawRectangleRoundedLinesEx(card, 0.25f, 4, 1.0f, Fade(EXT_ACCENT_CYAN, 0.85f));
-        }
-
-        Color nameColor = !available ? Fade(EXT_DIM_TEXT, 0.4f)
-                                     : (isActive ? EXT_ACCENT_CYAN : EXT_TEXT);
-        DrawTextEx(bodyFont, m.displayName, {card.x + 6.0f, card.y + 3.0f},
-                   FS(8.5f), sp, nameColor);
-
-        // The two stats that decide the choice: how tightly it digs, and how
-        // hard it can be pushed.
-        DrawTextEx(bodyFont, TextFormat("aim %.0f%%   pace %.1f", m.precision * 100.0f, m.paceCeiling),
-                   {card.x + 6.0f, card.y + 16.0f}, FS(7.0f), sp,
-                   available ? Fade(EXT_DIM_TEXT, 0.85f) : Fade(EXT_DIM_TEXT, 0.35f));
-
-        if (!available)
-        {
-            // Name the tier that unlocks it, not a bare number -- "T2" alone
-            // reads as a rating rather than a requirement.
-            const char* lock = TextFormat("TIER %d", m.requiredTier);
-            float lw = MeasureTextEx(bodyFont, lock, FS(7.0f), sp).x;
-            DrawTextEx(bodyFont, lock, {card.x + card.width - lw - 5.0f, card.y + 4.0f},
-                       FS(7.0f), sp, Fade(EXT_ACCENT_GOLD, 0.65f));
-        }
-
-        if (hover && available && IsMouseButtonPressed(MOUSE_BUTTON_LEFT))
-        {
-            es->activeMachine = id;
-            es->autoMachine = false;   // picking a machine means taking control
-        }
-    }
-
-    // =======================================================================
-    // The readout -- what you thought was there, against what is arriving.
-    // This one line is the module.
-    // =======================================================================
-    float readY = static_cast<float>(y + h - padding) - 26.0f;
-    DrawLineEx({px, readY - 8.0f}, {px + pw, readY - 8.0f}, 1.0f, Fade(EXT_PANEL_BORDER, 0.6f));
-
-    SpotEstimate sel = es->EstimateSelected(*ps);
-    const DigResult& last = es->GetLastResult();
-    const char* targetName = ResourceTypeToString(es->targetResource);
-
-    // Drawn as SEGMENTS, dim label against bright value, the way the control
-    // rail states everything else. It was one prose run in one colour -- five
-    // numbers and two parenthesised asides with nothing to tell the figure
-    // that matters from the words carrying it, and it is the line the whole
-    // module reports through.
-    auto Segments = [&](float startX, std::initializer_list<std::pair<const char*, Color>> parts)
-    {
-        float sx = startX;
-        for (const auto& part : parts)
-        {
-            DrawTextEx(bodyFont, part.first, {sx, readY}, FS(10.0f), sp, part.second);
-            sx += MeasureTextEx(bodyFont, part.first, FS(10.0f), sp).x;
-        }
-        return sx - startX;
-    };
-    auto SegmentsWidth = [&](std::initializer_list<std::pair<const char*, Color>> parts)
-    {
-        float w = 0.0f;
-        for (const auto& part : parts)
-            w += MeasureTextEx(bodyFont, part.first, FS(10.0f), sp).x;
-        return w;
-    };
-
-    // Left: what you believe is in the selected spot.
-    Segments(px, {
-        {TextFormat("SPOT %d,%d   ", es->selectedSpotX, es->selectedSpotY), EXT_DIM_TEXT},
-        {TextFormat("%s %.0f", targetName, sel.shown),
-         sel.isCertain ? EXT_TEXT : EXT_DIM_TEXT},
-        {sel.isCertain ? "   known"
-                       : TextFormat("   %.0f-%.0f  %s", sel.low, sel.high,
-                                    ProsConfLabel(sel.confidence)),
-         Fade(EXT_DIM_TEXT, 0.85f)},
-    });
-
-    // Right side: what actually came up last tick, and the share of it that
-    // was the thing being aimed at.
-    // Gated on the EASED rate, not on the last tick's mass: a single tick that
-    // moved nothing -- the pace dial passing through zero, a spot handing over
-    // to the next -- would otherwise flip the whole line to IDLE and back,
-    // which is the flicker the easing exists to remove.
-    if (es->massPerSecTotal > 0.0f)
-    {
-        // Both halves of the line come from the same pair of numbers, so the
-        // percentage always divides the tonnage printed beside it. Taking the
-        // share from the raw tick and the mass from the eased rate would let
-        // the two disagree on screen.
-        float share = es->massPerSecTarget / es->massPerSecTotal;
-
-        // Per-DAY rate, not the per-frame mass. A frame moves a fraction of a
-        // unit, so the raw figure rounded to 0.0 and the panel looked broken
-        // while the module was working perfectly well.
-        //
-        // The rate comes from the module already measured and eased, in mass
-        // per second; all that is left here is the day. It used to be
-        // reconstructed as mass / GetFrameTime(), which assumed the draw
-        // frame's length WAS the interval the dig ran over -- it is not (the
-        // caller scales dt by the efficiency multiplier, and the preview
-        // harness steps a fixed half-second), and the same panel rendered
-        // twice reported 323 and 178 C/day for identical work.
-        const float perDay = static_cast<float>(TICKS_PER_DAY);
-
-        Color gotColor = share > 0.6f ? EXT_ACCENT_GREEN
-                                      : (share > 0.3f ? EXT_TEXT : EXT_ACCENT_GOLD);
-        // The rate is the figure; the rest is what it is a share OF. Putting
-        // the percentage against the tonnage it divides beats "(75% useful)"
-        // floating at the end of the sentence.
-        auto parts = {
-            std::make_pair(TextFormat("%.0f %s/day", es->massPerSecTarget * perDay,
-                                      targetName), gotColor),
-            std::make_pair(TextFormat("   %.0f%% of %.0f moved", share * 100.0f,
-                                      es->massPerSecTotal * perDay),
-                           Fade(EXT_DIM_TEXT, 0.9f)),
-        };
-        Segments(px + pw - SegmentsWidth(parts), parts);
-    }
-    else
-    {
-        const char* idle = last.throttledByPower ? "THROTTLED BY POWER CAP" : "IDLE";
-        float iw = MeasureTextEx(bodyFont, idle, FS(10.0f), sp).x;
-        DrawTextEx(bodyFont, idle, {px + pw - iw, readY}, FS(10.0f), sp,
-                   last.throttledByPower ? EXT_ACCENT_GOLD : EXT_DIM_TEXT);
-    }
-
-    // Expert's survey hint, under the readout. This is the level's entire
-    // contribution: it cannot survey, but it can say where looking would pay.
-    const AutoDecision& decision = es->lastDecision;
-    if (decision.surveyHintX >= 0)
-    {
-        const char* hint = TextFormat("SURVEY %d,%d  -  could be %.0f more %s than it reads",
-                                      decision.surveyHintX, decision.surveyHintY,
-                                      decision.surveyGain, targetName);
-        DrawTextEx(bodyFont, hint, {px, readY + 12.0f}, FS(8.5f), sp,
-                   Fade(EXT_ACCENT_VIOLET, 0.9f));
-    }
-
-    // Out-of-range tooltip last, so it sits above the grid.
-    if (lockedHoverX >= 0)
-    {
-        int needTier = TierRequiredForSubCell(lockedHoverX, lockedHoverY);
-        const char* line1 = "OUT OF REACH";
-        const char* line2 = needTier >= 0
-            ? TextFormat("Excavation tier %d reaches here", needTier)
-            : "Unreachable";
-
-        float tw = std::max(MeasureTextEx(headerFont, line1, FS(10.0f), sp).x,
-                            MeasureTextEx(bodyFont, line2, FS(9.0f), sp).x) + 20.0f;
-        float th = 38.0f;
-        Rectangle tip = {mouse.x + 12.0f, mouse.y - th - 6.0f, tw, th};
-        if (tip.x + tip.width > px + pw) tip.x = px + pw - tip.width;
-
-        DrawRectangleRounded(tip, 0.2f, 4, {8, 12, 24, 240});
-        DrawRectangleRoundedLinesEx(tip, 0.2f, 4, 1.0f, Fade(EXT_ACCENT_GOLD, 0.7f));
-        DrawTextEx(headerFont, line1, {tip.x + 10.0f, tip.y + 7.0f}, FS(10.0f), sp, EXT_ACCENT_GOLD);
-        DrawTextEx(bodyFont, line2, {tip.x + 10.0f, tip.y + 21.0f}, FS(9.0f), sp, EXT_DIM_TEXT);
-    }
-}
 
 void RenderManager::DrawBeneficiationPanel(Unit* unit, int x, int y, int w, int h)
 {

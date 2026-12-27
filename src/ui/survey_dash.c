@@ -67,6 +67,11 @@ static float DashFogOne(const DashKnowledge *k, float u, float v, float depth01)
                                                depth01 * DRILL_TARGET_M));
 }
 
+float DashFogKnow(void *ctx, float u, float v, float depth01)
+{
+    return ctx ? DashFogOne((const DashKnowledge *)ctx, u, v, depth01) : 1.0f;
+}
+
 static float DashFogAt(void *ctx, float u, float v, float depth01)
 {
     const DashFogCtx *c = (const DashFogCtx *)ctx;
@@ -78,9 +83,8 @@ static float DashFogAt(void *ctx, float u, float v, float depth01)
 
 /* ---- the log ---------------------------------------------------------- */
 
-static void DashLog_Push(SurveyDashState *s, float t, const char *text, const char *tag)
+void DashLog_PushTo(SurveyDashLog *L, float *scroll, float t, const char *text, const char *tag)
 {
-    SurveyDashLog *L = &s->log;
     for (int i = (L->count < SURVEY_DASH_LOG_MAX ? L->count : SURVEY_DASH_LOG_MAX - 1); i > 0; i--)
     {
         memcpy(L->time[i], L->time[i - 1], sizeof(L->time[0]));
@@ -94,13 +98,18 @@ static void DashLog_Push(SurveyDashState *s, float t, const char *text, const ch
     if (L->count < SURVEY_DASH_LOG_MAX) L->count++;
     /* Scrolled away to read something older: the new row lands above it and
        the view stays on what was being read. At the top it just appears. */
-    if (s->logScroll > 0.0f) s->logScroll += Dash_LogRowH();
+    if (scroll && *scroll > 0.0f) *scroll += Dash_LogRowH();
+}
+
+static void DashLog_Push(SurveyDashState *s, float t, const char *text, const char *tag)
+{
+    DashLog_PushTo(&s->log, &s->logScroll, t, text, tag);
 }
 
 /* Point the entries at this struct's own strings. Done on the way to the
  * draw, never on push, so a copied state is repaired rather than left with
  * pointers into the state it was copied from. */
-static void DashLog_Bind(SurveyDashLog *L)
+void DashLog_BindTo(SurveyDashLog *L)
 {
     for (int i = 0; i < L->count; i++)
     {
@@ -214,15 +223,21 @@ void SurveyDash_Feed(SurveyDashState *s, const SurveyDashFeed *feed)
     /* The ground, only when it has actually moved. Holo3D holds one point
      * grid for the process, so the check is against what the MODEL carries,
      * not against what this console last asked for. */
-    if (g_dashModel && feed->groundAt &&
-        (g_groundCtx != feed->groundCtx || g_groundRev != feed->groundRevision))
+    DashApplyGround(feed->bedCount, feed->groundAt, feed->groundCtx, feed->groundRevision,
+                    feed->bedText);
+}
+
+void DashApplyGround(int beds, H3DDepthFn fn, void *ctx, int revision, const H3DBedText *text)
+{
+    if (g_dashModel && fn && (g_groundCtx != ctx || g_groundRev != revision))
     {
-        Holo3D_SetGround(g_dashModel, feed->bedCount, feed->groundAt, feed->groundCtx,
-                         feed->bedText);
-        g_groundCtx = feed->groundCtx;
-        g_groundRev = feed->groundRevision;
+        Holo3D_SetGround(g_dashModel, beds, fn, ctx, text);
+        g_groundCtx = ctx;
+        g_groundRev = revision;
     }
 }
+
+C2DSurface *DashSurface(void) { return g_resReady ? &g_surf : NULL; }
 
 int SurveyDash_TakeToolPick(SurveyDashState *s)
 {
@@ -749,7 +764,7 @@ void SurveyDash_Draw(SurveyDashState *s, Rectangle region, float dt)
     }
     Holo3D_DrawHud(g_dashModel, &s->block, &s->view, &hud);
 
-    DashDrawHeightLog();
+    DashDrawHeightLog(NULL, NULL, NULL);
     DashDrawBorehole(s);
     DashDrawSite(s);
     DashDrawBarrels(s);
@@ -799,7 +814,7 @@ void SurveyDash_Draw(SurveyDashState *s, Rectangle region, float dt)
     }
 
     /* the ticker last but the cursor: the log it opens lies over the block */
-    DashLog_Bind(&s->log);
+    DashLog_BindTo(&s->log);
     DashTicker_Draw(s);
 
     DashDrawCursor(s);

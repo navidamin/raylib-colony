@@ -6,7 +6,7 @@
 # call raylib directly -- see docs/CANVAS2D_PORT_SPEC.md. The shim is C; the
 # header carries extern "C" guards so the C++ game can call it.
 # ---------------------------------------------------------------------------
-add_library(colony_c2d STATIC ui/c2d.c ui/holo3d.c ui/toolrack.c ui/drill_sim.c ui/dash_knowledge.c ui/dash_chrome.c ui/survey_dash.c ui/dash_overlay.c ui/dash_stage.c ui/dash_column.c)
+add_library(colony_c2d STATIC ui/c2d.c ui/holo3d.c ui/toolrack.c ui/drill_sim.c ui/dash_knowledge.c ui/dash_chrome.c ui/survey_dash.c ui/dash_overlay.c ui/dash_stage.c ui/dash_column.c ui/exc_dash.c ui/exc_column.c)
 target_include_directories(colony_c2d PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/ui")
 target_link_libraries(colony_c2d PUBLIC raylib)
 set_target_properties(colony_c2d PROPERTIES C_STANDARD 99 C_STANDARD_REQUIRED ON)
@@ -48,6 +48,7 @@ set(COLONY_CORE_SOURCES
     Excavation/dig_engine.cpp
     Excavation/auto_pilot.cpp
     Excavation/excavation_system.cpp
+    Excavation/pit_plan.cpp
     transport_types.cpp
     web_mouse.cpp
     display_scale.cpp
@@ -375,6 +376,7 @@ if(NOT "${PLATFORM}" STREQUAL "Web")
         Excavation/dig_engine.cpp
         Excavation/auto_pilot.cpp
         Excavation/excavation_system.cpp
+        Excavation/pit_plan.cpp
     )
 
     set_target_properties(colony_sim PROPERTIES
@@ -412,6 +414,7 @@ if(NOT "${PLATFORM}" STREQUAL "Web")
         Excavation/site_view.cpp
         Excavation/estimate_engine.cpp
         Excavation/dig_engine.cpp
+        Excavation/pit_plan.cpp
     )
 
     set_target_properties(colony_inspect PROPERTIES

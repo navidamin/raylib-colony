@@ -61,6 +61,7 @@ Newest first. Empty until the first burial.
 
 | Part | Removed in | Replaced by |
 |------|-----------|-------------|
+| [The excavation panel and its shaft dock](excavation-shaft-panel.md) — spot-and-depth plates, the timbered shaft, the diamond rotary rig, and MANUAL digging a clicked spot | Excavation console: a pit in the block | `exc_dash.c`, `exc_column.c` over `pit_plan.cpp` — plan a pit, cut it bench by bench |
 | [The console's three panes](console-three-panes.md) — tool rack, block and drill bar side by side, bracketed, letterboxed | A3 console layout | the dock, the stage and the DRILL \| MAP column (`dash_stage.c`, `dash_column.c`) |
 | [TOOL STATS](console-tool-stats.md) — power, time and crew per survey tool, from a placeholder table | A3 console layout | nothing — no tool has real costs yet |
 | [The unit window's bands around the console](console-window-chrome.md) — top bar, module bar, status strip, message bar | A3 console layout | `DrawSurveyHeader`, one bar; unit messages into the console's log |

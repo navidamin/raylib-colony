@@ -37,7 +37,7 @@ const char* AutoPilot::LevelDescription(AiLevel level)
 {
     switch (level)
     {
-        case AiLevel::OFF:     return "you choose the spot and the pace";
+        case AiLevel::OFF:     return "digs only the pits you plan";
         case AiLevel::BASIC:   return "picks by the worst case -- cautious";
         case AiLevel::TRAINED: return "picks by the upside -- explores unknown ground";
         case AiLevel::EXPERT:  return "explores, and says where surveying would pay";

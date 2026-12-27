@@ -4,6 +4,9 @@
 #include "prospecting_system.h"
 
 #include <algorithm>
+#include <cstdio>
+
+#include "dash_knowledge.h"
 
 ExcavationSystem::ExcavationSystem(int tier)
     : tier(std::clamp(tier, 0, 3)),
@@ -197,6 +200,7 @@ void ExcavationSystem::SyncToGround(const ProspectingSystem& prospecting)
 
 void ExcavationSystem::EnsureTargetPresent(const ProspectingSystem& prospecting)
 {
+    if (targetChosen) return;
     const ProspectingGrid& grid = prospecting.GetGrid();
     auto composition = grid.GetGroundTruth(selectedSpotX, selectedSpotY, selectedDepth);
 
@@ -259,7 +263,36 @@ DigResult ExcavationSystem::Dig(ProspectingSystem& prospecting,
                                 int machineCount, float externalMultiplier,
                                 float deltaTime)
 {
-    SyncToGround(prospecting);
+    // THE PIT IS THE PLAYER'S. While one is planned or being cut the
+    // automation keeps its hands off the spot, the depth, the machine (AUTO
+    // picks per bench, in AdvanceCut) and the pace -- and the target stays
+    // what the plan was read against, rather than flipping to whatever each
+    // spot is mostly made of.
+    const bool pitHeld = cutState == CutState::PLANNED || cutState == CutState::CUTTING ||
+                         cutState == CutState::PAUSED;
+    if (!pitHeld) SyncToGround(prospecting);
+
+    // THE PIT. A plan that is waiting, or a cut that is paused, digs nothing:
+    // the machine stands where it is. A cut in progress points the dig at
+    // its own next spot -- and may pause itself (a machine that cannot reach
+    // the bench) or finish, after which the unit digs as it did before.
+    const bool cutting = (cutState == CutState::CUTTING) && AdvanceCut(prospecting);
+
+    // BETWEEN PITS the automation works the unit, at its efficiency cost --
+    // that is what keeps an unattended unit producing. MANUAL means the player
+    // decides what is dug, and the only way the console offers to decide is a
+    // pit, so with none the machine waits rather than digging a spot nobody
+    // chose and the block cannot show.
+    const bool waiting = !cutting && aiLevel == AiLevel::OFF;
+    if (cutState == CutState::PLANNED || cutState == CutState::PAUSED || waiting)
+    {
+        lastResult = DigResult();
+        lastResult.dtSeconds = std::max(0.0f, deltaTime);
+        massPerSecTarget = 0.0f;
+        massPerSecTotal = 0.0f;
+        bitHeat += (0.0f - bitHeat) * std::clamp(std::max(0.0f, deltaTime) / 0.55f, 0.0f, 1.0f);
+        return lastResult;
+    }
 
     // A machine that cannot reach this depth digs nothing at all, which would
     // silently stall an unattended unit. Fall back to the deepest layer the
@@ -335,7 +368,8 @@ DigResult ExcavationSystem::Dig(ProspectingSystem& prospecting,
 
     // When a spot runs dry, move on rather than stalling. The player can always
     // override; this only stops an unattended unit producing nothing forever.
-    if (worked.IsExhausted(selectedSpotX, selectedSpotY, selectedDepth))
+    // A cut moves itself on, on the next tick.
+    if (!cutting && worked.IsExhausted(selectedSpotX, selectedSpotY, selectedDepth))
     {
         MoveToNextSpot(prospecting);
     }
@@ -387,4 +421,172 @@ void ExcavationSystem::MoveToNextSpot(const ProspectingSystem& prospecting)
         selectedDepth = static_cast<DepthLayer>(next);
         MoveToNextSpot(prospecting);
     }
+}
+
+// ---- The pit ------------------------------------------------------------
+
+void ExcavationSystem::SayCut(const char* text)
+{
+    std::snprintf(cutMessage, sizeof(cutMessage), "%s", text);
+    cutMessageSerial++;
+}
+
+int ExcavationSystem::MaxBenches() const
+{
+    const int t = std::clamp(tier, 0, 3);
+    return std::min(EXC_PIT_BENCHES_MAX, EXC_MAX_DEPTH_PER_TIER[t]);
+}
+
+const char* ExcavationSystem::CheckPlan(const PitPlan& candidate) const
+{
+    if (cutState == CutState::CUTTING) return "A pit is being cut";
+    if (!candidate.IsValid()) return "Too small for that depth";
+    if (candidate.benches > MaxBenches()) return "Deeper than this tier can dig";
+    for (int y = candidate.y0; y <= candidate.y1; y++)
+        for (int x = candidate.x0; x <= candidate.x1; x++)
+            if (!site.IsInReach(x, y)) return "Outside this tier's reach";
+    for (const PitPlan& old : pits)
+        if (old.Overlaps(candidate)) return "Over a pit already dug";
+    return nullptr;
+}
+
+bool ExcavationSystem::SetPlan(const PitPlan& candidate)
+{
+    if (CheckPlan(candidate)) return false;
+    plan = candidate;
+    cutBench = 0;
+    cutState = CutState::PLANNED;
+    return true;
+}
+
+void ExcavationSystem::StartCut()
+{
+    if (cutState == CutState::PLANNED || cutState == CutState::PAUSED)
+    {
+        cutState = CutState::CUTTING;
+        char msg[96];
+        std::snprintf(msg, sizeof(msg), "Cutting bench %d of %d.", cutBench + 1, plan.benches);
+        SayCut(msg);
+    }
+}
+
+void ExcavationSystem::PauseCut()
+{
+    if (cutState == CutState::CUTTING) cutState = CutState::PAUSED;
+}
+
+void ExcavationSystem::ClearPlan()
+{
+    // A pit already started stays in the ground: what was taken out is gone.
+    if (cutState == CutState::PAUSED || cutState == CutState::CUTTING)
+    {
+        bool started = false;
+        for (int b = 0; b < plan.benches && !started; b++) started = BenchProgress(b) > 0.0f;
+        if (started)
+        {
+            // Keep it as dug so far: the benches it reached.
+            PitPlan kept = plan;
+            kept.benches = std::max(1, cutBench + (BenchProgress(cutBench) > 0.0f ? 1 : 0));
+            pits.push_back(kept);
+        }
+    }
+    plan = PitPlan();
+    cutBench = 0;
+    cutState = CutState::NONE;
+}
+
+float ExcavationSystem::BenchProgress(int bench) const
+{
+    const int spots = plan.BenchSpots(bench);
+    if (spots <= 0) return 0.0f;
+    const DepthLayer depth = static_cast<DepthLayer>(std::clamp(bench, 0, 3));
+    float taken = 0.0f;
+    for (int k = 0; k < spots; k++)
+    {
+        int x, y;
+        plan.BenchSpot(bench, k, x, y);
+        taken += 1.0f - worked.Remaining(x, y, depth);
+    }
+    return taken / static_cast<float>(spots);
+}
+
+bool ExcavationSystem::AdvanceCut(const ProspectingSystem& prospecting)
+{
+    while (cutBench < plan.benches)
+    {
+        const DepthLayer depth = static_cast<DepthLayer>(cutBench);
+        const int spots = plan.BenchSpots(cutBench);
+        for (int k = 0; k < spots; k++)
+        {
+            int x, y;
+            plan.BenchSpot(cutBench, k, x, y);
+            if (worked.IsExhausted(x, y, depth)) continue;
+
+            selectedSpotX = x;
+            selectedSpotY = y;
+            selectedDepth = depth;
+
+            // The machine has to reach the bench. AUTO picks the one the
+            // ground calls for at this depth; a machine the player chose is
+            // the player's call, so a cut it cannot reach stops and says why.
+            if (autoMachine) SelectAutoMachine(prospecting);
+            if (!DigEngine::CanMachineWorkDepth(activeMachine, depth))
+            {
+                bool swapped = false;
+                if (autoMachine)
+                {
+                    for (int m = 0; m < static_cast<int>(MachineId::COUNT) && !swapped; m++)
+                    {
+                        const MachineId id = static_cast<MachineId>(m);
+                        if (IsMachineAvailable(id) && DigEngine::CanMachineWorkDepth(id, depth))
+                        {
+                            activeMachine = id;
+                            swapped = true;
+                        }
+                    }
+                }
+                if (!swapped)
+                {
+                    char msg[96];
+                    std::snprintf(msg, sizeof(msg), "The %s cannot reach bench %d. Cut paused.",
+                                  DigEngine::GetMachine(activeMachine).displayName, cutBench + 1);
+                    SayCut(msg);
+                    cutState = CutState::PAUSED;
+                    return false;
+                }
+            }
+            return true;
+        }
+
+        // This bench is out: the next one down.
+        cutBench++;
+        char msg[96];
+        if (cutBench < plan.benches)
+        {
+            std::snprintf(msg, sizeof(msg), "Bench %d done. Cutting bench %d.", cutBench, cutBench + 1);
+            SayCut(msg);
+        }
+    }
+
+    pits.push_back(plan);
+    cutState = CutState::DONE;
+    SayCut("Pit finished. Plan the next one.");
+    return false;
+}
+
+PitSummary ExcavationSystem::Summarise(const PitPlan& candidate, const ProspectingSystem& prospecting) const
+{
+    const DashKnowledge& know = prospecting.Survey().Knowledge();
+    const int n = prospecting.GetGrid().GetGridSize();
+    // The knowledge model's reading at the spot's middle and the layer's
+    // middle: the same confidence the console fogs the block with.
+    PitConfidenceFn conf = [&know, n](int x, int y, DepthLayer depth)
+    {
+        const int d = static_cast<int>(depth);
+        const float i = (static_cast<float>(x) + 0.5f) / static_cast<float>(n) * static_cast<float>(DK_LATTICE);
+        const float j = (static_cast<float>(y) + 0.5f) / static_cast<float>(n) * static_cast<float>(DK_LATTICE);
+        const float m = 0.5f * (LayerTopM(d) + LayerBottomM(d));
+        return DashKnow_Confidence(DashKnow_KnowAt(&know, i, j, m));
+    };
+    return SummarisePit(candidate, prospecting.GetGrid(), worked, estimator, targetResource, conf);
 }

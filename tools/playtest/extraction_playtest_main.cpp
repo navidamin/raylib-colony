@@ -6,7 +6,8 @@
 //
 //     survey the ground -> pick where to dig -> watch what arrives
 //
-// Controls (all also on-screen, because this is played on a phone):
+// Controls (all also on-screen, under the SANDBOX chip in the header,
+// because this is played on a phone):
 //
 //     click a module card    switch modules
 //     1 / 2 / 3              time x1, x5, x20
@@ -63,6 +64,7 @@ struct Ctx
     const char* shotPath = nullptr;
     bool done = false;
     bool showPointer = true;
+    bool devOpen = false;       // the sandbox drop-down
 };
 
 static int FindModule(Unit& unit, const std::string& type)
@@ -201,24 +203,40 @@ static void UpdateDrawFrame(void* arg)
     DisplayScale_BeginFrame();
     ctx.renderManager->DrawUnitView(ctx.unit.get(), *ctx.timeManager);
 
-    // Sandbox controls along the top bar. Kept clear of "Press S for Sect
-    // View" and the day counter on the right -- the first layout sat the RESET
-    // chip on top of them.
-    float bx = 340.0f;
-    float by = 14.0f;
+    // SANDBOX CONTROLS: one chip in the header's free gap, opening a
+    // drop-down over the stage's top-right corner. The survey and excavation
+    // consoles take the whole window, and their header's module tabs run to
+    // x=740 -- the old row of seven chips at x=340 sat on top of them, so a
+    // tap meant for DIG + also switched module. The game reads its own input
+    // before this draws and nothing here can hide a press from it, so the
+    // drop-down sits where the consoles take no tap: the phase pill.
+    const Rectangle devChip = {752.0f, 14.0f, 92.0f, 28.0f};
+    if (Chip(devChip, ctx.devOpen ? "SANDBOX  x" : "SANDBOX", {255, 200, 80, 255}, ctx.devOpen))
+    {
+        ctx.devOpen = !ctx.devOpen;
+    }
+    if (ctx.devOpen)
+    {
+        const Rectangle panel = {690.0f, 62.0f, 304.0f, 84.0f};
+        DrawRectangleRounded(panel, 0.12f, 6, {6, 16, 24, 246});
+        DrawRectangleRoundedLinesEx(panel, 0.12f, 6, 1.0f, {255, 200, 80, 150});
+        const float bx = panel.x + 10.0f;
+        const float r1 = panel.y + 10.0f;
+        const float r2 = panel.y + 46.0f;
 
-    wantSurvey |= Chip({bx, by, 74.0f, 28.0f}, "SURVEY", {80, 225, 255, 255}, false);
-    wantProspectingUp |= Chip({bx + 80.0f, by, 66.0f, 28.0f}, "PROS +", {168, 130, 255, 255}, false);
-    wantExcavationUp |= Chip({bx + 152.0f, by, 66.0f, 28.0f}, "DIG +", {168, 130, 255, 255}, false);
+        wantSurvey |= Chip({bx, r1, 96.0f, 28.0f}, "SURVEY", {80, 225, 255, 255}, false);
+        wantProspectingUp |= Chip({bx + 102.0f, r1, 90.0f, 28.0f}, "PROS +", {168, 130, 255, 255}, false);
+        wantExcavationUp |= Chip({bx + 198.0f, r1, 86.0f, 28.0f}, "DIG +", {168, 130, 255, 255}, false);
 
-    bool s1 = Chip({bx + 230.0f, by, 34.0f, 28.0f}, "x1", {80, 230, 150, 255}, ctx.speed == 1);
-    bool s2 = Chip({bx + 268.0f, by, 34.0f, 28.0f}, "x5", {80, 230, 150, 255}, ctx.speed == 5);
-    bool s3 = Chip({bx + 306.0f, by, 40.0f, 28.0f}, "x20", {80, 230, 150, 255}, ctx.speed == 20);
-    if (s1) ctx.speed = 1;
-    if (s2) ctx.speed = 5;
-    if (s3) ctx.speed = 20;
+        bool s1 = Chip({bx, r2, 56.0f, 28.0f}, "x1", {80, 230, 150, 255}, ctx.speed == 1);
+        bool s2 = Chip({bx + 62.0f, r2, 56.0f, 28.0f}, "x5", {80, 230, 150, 255}, ctx.speed == 5);
+        bool s3 = Chip({bx + 124.0f, r2, 62.0f, 28.0f}, "x20", {80, 230, 150, 255}, ctx.speed == 20);
+        if (s1) ctx.speed = 1;
+        if (s2) ctx.speed = 5;
+        if (s3) ctx.speed = 20;
 
-    wantReset |= Chip({bx + 358.0f, by, 60.0f, 28.0f}, "RESET", {255, 200, 80, 255}, false);
+        wantReset |= Chip({bx + 198.0f, r2, 86.0f, 28.0f}, "RESET", {255, 200, 80, 255}, false);
+    }
 
     // Where the game believes the cursor is. On the web the canvas is CSS-
     // scaled to fit the viewport while the framebuffer stays fixed, so a

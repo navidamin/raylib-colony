@@ -26,6 +26,7 @@ add_library(colony_testlib STATIC
     ${CMAKE_SOURCE_DIR}/src/Excavation/dig_engine.cpp
     ${CMAKE_SOURCE_DIR}/src/Excavation/auto_pilot.cpp
     ${CMAKE_SOURCE_DIR}/src/Excavation/excavation_system.cpp
+    ${CMAKE_SOURCE_DIR}/src/Excavation/pit_plan.cpp
     # the survey console, which ProspectingSystem owns
     ${CMAKE_SOURCE_DIR}/src/Survey/survey_ground.cpp
     ${CMAKE_SOURCE_DIR}/src/Survey/survey_block.cpp
@@ -87,6 +88,7 @@ add_executable(colony_tests
     test_block_pick.cpp
     test_dig_site.cpp
     test_dig_rate.cpp
+    test_pit_plan.cpp
     test_update_ownership.cpp
     test_rock_texture.cpp
     test_plate_light.cpp

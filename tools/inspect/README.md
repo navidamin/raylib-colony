@@ -8,6 +8,7 @@ cmake --build build --target colony_inspect
 ./build/src/colony_inspect             # parent cell (5,5), tier 3
 ./build/src/colony_inspect 12 7        # a specific parent cell
 ./build/src/colony_inspect 12 7 1      # ...at tier 1
+./build/src/colony_inspect 5 5 3 pit   # the pit's ore cutoff: per layer and resource, p5/median/p95, the cutoff, and how much of the lattice it calls ore
 ```
 
 ## Output

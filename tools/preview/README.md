@@ -30,6 +30,13 @@ from what the game draws. If the preview looks wrong, the game looks wrong.
 | `--tier` | `0`–`3` | module tier (uses the debug upgrade path, so no techs or resources needed) |
 | `--size` | e.g. `1920x1080` | output resolution |
 | `--out` | path | output PNG |
+| `--pit` | `x0,y0,x1,y1,b` | excavation: plan a pit (lattice spots, `b` benches). Prints `pit refused: ...` if the plan is refused |
+| `--cut` | `planned`, `cutting`, `paused`, `done` | excavation: how far to run the pit (with `--pit`) |
+| `--dig-days` | game days | excavation: how long `cutting`/`paused` dig for, at the tier's machine count |
+| `--gesture` | `span`, `depth` | excavation: show the `--pit` half drawn instead of taken |
+| `--col` | `dig`, `plan` | excavation: hold the column on a tab |
+| `--ai` | `0`–`3` | excavation: the BETWEEN PITS level (0 = MANUAL, which digs nothing without a pit) |
+| `--yaw` | radians | excavation: turn the block |
 
 `--state` is cumulative: `swept` runs GPR sweeps, `sampled` also fills the sample
 tray, `analyzed` also pushes every sample through the best available lab preset.

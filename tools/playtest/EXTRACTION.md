@@ -17,6 +17,10 @@ cmake --build build --target colony_extraction -j
 ## Controls
 
 Every control is also an on-screen chip, because this is played on a phone.
+The chips are under **SANDBOX** in the header, just after the module tabs. Tap it
+to open a drop-down over the stage's top-right corner, and tap it again to close.
+The survey and excavation consoles take the whole window, and a row of chips
+in the header covered their module tabs.
 
 | Key | Chip | Does |
 |-----|------|------|

@@ -4,10 +4,14 @@
 #include "estimate_engine.h"
 #include "dig_engine.h"
 #include "auto_pilot.h"
+#include "pit_plan.h"
+#include "exc_dash.h"
 #include "resource_types.h"
 // PLATE_REST_LIGHT / PLATE_LIGHT_FULL / PLATE_LIGHT_TAU_S: the plate focus
 // table is shared, so both block models ease on one law.
 #include "prospecting_constants.h"
+
+#include <vector>
 
 class ProspectingSystem;
 
@@ -132,11 +136,65 @@ public:
     // player has been told, not the truth, so digging blind stays blind.
     void MoveToNextSpot(const ProspectingSystem& prospecting);
 
+    // ---- The pit ---------------------------------------------------------
+    // Excavation's plan (pit_plan.h): a footprint and a number of benches,
+    // cut top-down by the machine in hand. While a pit is being CUT the dig
+    // tick follows it spot by spot; PLANNED and PAUSED dig nothing; with no
+    // pit (NONE) or the last one finished (DONE) the unit falls back to the
+    // automation's own spot picking, so an unattended unit still produces.
+    enum class CutState
+    {
+        NONE,
+        PLANNED,
+        CUTTING,
+        PAUSED,
+        DONE
+    };
+
+    CutState GetCutState() const { return cutState; }
+    const PitPlan& GetPlan() const { return plan; }
+    int GetCutBench() const { return cutBench; }
+    // Pits finished and still standing in the ground, oldest first.
+    const std::vector<PitPlan>& GetPits() const { return pits; }
+
+    // Deepest pit this tier may plan, in benches.
+    int MaxBenches() const;
+    // Why a plan cannot be taken, or nullptr if it can.
+    const char* CheckPlan(const PitPlan& candidate) const;
+    // Takes the plan (PLANNED). False, and nothing changes, if CheckPlan refuses.
+    bool SetPlan(const PitPlan& candidate);
+    void StartCut();
+    void PauseCut();
+    void ClearPlan();
+
+    // How much of bench b of the current plan is taken out, 0..1.
+    float BenchProgress(int bench) const;
+    // The plan read through what prospecting knows: the plan button's figures.
+    PitSummary Summarise(const PitPlan& candidate, const ProspectingSystem& prospecting) const;
+    // What the cut last said about itself -- a bench done, a machine that
+    // cannot reach. Bumped serial so a reader can tell a new one from an old.
+    const char* GetCutMessage() const { return cutMessage; }
+    int GetCutMessageSerial() const { return cutMessageSerial; }
+
+    // The excavation console's own state (src/ui/exc_dash.h): its log, its
+    // turned block, the plan half drawn. Kept on the module, not the
+    // renderer, so each unit finds its console as it left it.
+    ExcDashState& Dash() { return dash; }
+
     // --- UI state ---
     int selectedSpotX = -1;
     int selectedSpotY = -1;
     DepthLayer selectedDepth = DepthLayer::SURFACE;
     ResourceType targetResource = ResourceType::Fe;
+    // The player's own pick of what counts as ore. Once made it stands: the
+    // fallback to "whatever this spot is mostly made of" is only for a unit
+    // nobody has told what to dig for.
+    void ChooseTarget(ResourceType type)
+    {
+        targetResource = type;
+        targetChosen = true;
+    }
+    bool targetChosen = false;
 
     MachineId activeMachine = MachineId::SCOOP;
     bool autoMachine = true;      // AUTO until the player picks one
@@ -158,6 +216,20 @@ private:
     AutoPilot autoPilot;
     DigSite worked;
     DigResult lastResult;
+
+    ExcDashState dash = {};
+
+    // The pit.
+    PitPlan plan;
+    CutState cutState = CutState::NONE;
+    int cutBench = 0;
+    std::vector<PitPlan> pits;
+    char cutMessage[96] = "";
+    int cutMessageSerial = 0;
+    void SayCut(const char* text);
+    // Point the dig at the cut's next spot, moving on through the benches.
+    // False when there is nothing left to cut or the machine cannot reach.
+    bool AdvanceCut(const ProspectingSystem& prospecting);
 
     // Whether the reported rate has ever had a sample. Distinguishes "nothing
     // has been dug yet" from "the last dig produced zero", which ease

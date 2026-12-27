@@ -1,6 +1,6 @@
 # Excavation Module — Design Documents
 
-> **Auto-context rule:** When working on excavation-related code (`src/Unit/unit.cpp` `ProcessExtraction()` Stage 1 and excavator handling, `src/Engine/rendermanager.cpp` excavation panel, excavation input handling), read this README first to load design context.
+> **Auto-context rule:** When working on excavation-related code (`src/Unit/unit.cpp` `ProcessExtraction()` Stage 1 and excavator handling, `src/Excavation/`, the excavation console in `src/ui/exc_dash.c` / `exc_column.c` and its feed in `rendermanager.cpp`), read this README first to load design context — and [pit-console.md](pit-console.md) for what the player does today.
 
 ## Table of Contents
 
@@ -13,6 +13,7 @@
 | 5 | [excavation-mechanics.md](excavation-mechanics.md) | Science review of real excavation technologies (Part 1 is the reference; Part 3's A/B/C alternatives are superseded) | REFERENCE |
 | 6 | [block-mining-design.md](block-mining-design.md) | **Mining the block model.** What changes once prospecting v2 gives the ground a 3D shape: access, selectivity, the empty-out. Deltas only — #1 still holds | SKETCH — blocked on prospecting v2 |
 | 7 | [rebuild-plan.md](rebuild-plan.md) | **The full workflow.** What excavation becomes (prospecting's anatomy, none of its subject), the three things that make it not-prospecting, seven phases each leaving the game playable, and the traps collected up front | PLAN |
+| 9 | [pit-console.md](pit-console.md) | **What is built.** Direction A, the pit in the block: plan a footprint and a floor, read ore against waste and how it is known, cut bench by bench. Its rules, code, instruments, and what is open | BUILT |
 | 8 | [prototypes/diamond-drill.html](prototypes/diamond-drill.html) | **The shaft-sinker, playable.** Two variants of a diamond rotary rig on one depth scale, taking the same two commands. Argues the weight band, whirl-at-depth, and core-on-the-way-down | PROTOTYPE |
 
 ## Design Summary
@@ -28,6 +29,11 @@ the ground; excavation gets it out; beneficiation separates it.
 **The design:** you point a machine at a spot in the ground and tune how hard it works.
 Prospecting tells you which spot is worth it — if you paid for prospecting. Full detail in
 [excavation-design.md](excavation-design.md).
+
+**As built (direction A):** the spot became a **pit**. You draw a footprint on the
+survey block's cap, pull down for a floor, read how much of the rock is ore and how
+much of that ore is only inferred, and cut it bench by bench. Every pillar below still
+holds, moved onto the pit — see [pit-console.md](pit-console.md).
 
 | Pillar | What it is |
 |--------|-----------|
@@ -83,7 +89,10 @@ genuinely different strengths rather than just bigger numbers. Details in
 |------|--------------|
 | `src/Unit/unit.h` | `Excavator` struct (105-113), excavator getters/setters (120-124) |
 | `src/Unit/unit.cpp` | Excavator init (439-447), EXCAVATION module def (467-490), tier descriptions (831-840), tier excavator spawning (878-900), energy cost (1108-1118), `ProcessExtraction()` Stage 1 (1299-1331), wear accumulation (141-143) |
-| `src/Engine/rendermanager.cpp` | Excavation panel rendering |
+| `src/Excavation/pit_plan.{h,cpp}` | **The pit**: footprint, benches, cut order, the ore cutoff, the plan's summary |
+| `src/Excavation/excavation_system.{h,cpp}` | The facade: the cut's state machine, the machine, the target, the automation |
+| `src/ui/exc_dash.c`, `src/ui/exc_column.c` | **The console** (c2d, 1536×796 design space): the block, the gestures, DIG \| PLAN |
+| `src/Engine/rendermanager.cpp` | `FeedExcavationConsole` / `ApplyExcavationActions` — the game's side of the console |
 | `src/Engine/inputmanager.cpp` | Excavation input handling |
 | `src/ResourceManager/` | `GetResourcesAtGridLayer()` — per-cell, per-depth ground truth |
 | `src/Prospecting/prospecting_grid.h` | **The grid excavation digs in** — `GetSubCell()`, `GetGroundTruth(subX, subY, depth)` |

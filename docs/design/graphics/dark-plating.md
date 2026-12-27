@@ -2264,6 +2264,30 @@ Three rules learned building it:
   horizontal scale if it needs one. "10/13 · pick a depth" ran under CANCEL
   before this.
 
+### 10d. The pit in the block — the excavation console
+
+The excavation console is the A3 frame with a different stage (layout in
+§10c, design in `../excavation/pit-console.md`). What it adds to the language:
+
+| Part | How it is drawn | Reference |
+|---|---|---|
+| **A steeper tilt** | 0.62 rad, not the survey's 0.42, and a little smaller (0.465) so the taller cap clears the ticker. The block is drawn some thirty times deeper than true scale, so at 0.42 a bench's near wall covered twelve spots of the floor below it. A three-bench pit then read as one slot. Fixed but for yaw, like the survey block | `EXC_BLOCK_PITCH`, `exc_dash_internal.h` |
+| **Benches** | Each bench is cut into the block through the layered clip. It has walls and a floor, and a thin pale ledge line (`#cfe8f5` at 150) where it drops from the floor above. Without the ledge line, the steps of a pit merge into one wall | `h3d_pit_bench`, `Holo3D_DrawPit` |
+| **Ore on a dug face** | The ore tint `#d9773f` over the bed colour. Walls at 0.62 × strength, floors at 0.70, so the strata still read through. At 0.85 the pit read as a copper box. Strength is 0.25–1 above the cutoff and 0 below it, so waste stays the bed's own colour | `ExcConsoleOre`, `PitOreStrength` |
+| **The cut in progress** | Whole rows: those taken out, and the one the machine is in. A fractional row drew a sliver that looked like a rendering fault | `ExcDrawPitOf` |
+| **The machine** | A small body with two wheels and a blinking amber lamp, on the floor of the bench being cut. It is hidden by the rim as the floor is. It is meant to be seen at the block's scale, not studied | `ExcMarkMachine` |
+| **The plan** | Dashed amber: the footprint on the cap, and each bench's outline through the ground. The rim stays drawn (amber at 0.75) while the pit is cut, so the plan is still there to compare against | `ExcDrawFootprint`, `ExcDrawPlanFrame` |
+| **Bench tags** | Plates anchored to the ruler at the bench's mid-depth, never to the pointer. Width comes from the text, and the tag is pulled left rather than run off the stage. Solid cyan for the bench being cut, dashed amber for NEXT and FLOOR. The pointer adds a tag only when it has something to refuse: WIDEN TO GO DEEPER, THIS TIER'S DEEPEST | `ExcTag`, `ExcTagX`, `ExcBenchTags` |
+| **Machine icons** | Line art in the rack's stroke weight: scoop, wheel, drum, hammer, auger, blower. Locked bays are the dock's dashed slot with a lock | `ExcMachineIconDraw` |
+| **Choice chips** | A row of equal chips across the column, one lit cyan. Chips that can't be picked are drawn faint, never hidden. Labels are squeezed to fit, never cut | `XcChoice`, `XcChoices` |
+
+One rule learned building it:
+
+- **A tilt that hides the thing is not a style choice.** The survey's tilt
+  was kept at first for consistency, and the pit could not be read. The two
+  consoles share the frame, the ground and the key. They need not share the
+  camera when what each one shows has a different shape.
+
 ---
 
 ## 11. Extending This Document

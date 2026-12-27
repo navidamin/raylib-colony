@@ -20,6 +20,12 @@
 #include "site_view.h"
 #include "estimate_engine.h"
 #include "game_constants.h"
+#include "pit_plan.h"
+
+#include <algorithm>
+#include <map>
+#include <string>
+#include <vector>
 
 #include <cstdio>
 #include <cstdlib>
@@ -211,6 +217,38 @@ static void DumpExcavationView(ResourceManager& rm, int gx, int gy,
     }
 }
 
+
+// THE PIT'S ORE CUTOFF, checked against the ground. For every resource the
+// cell holds, per layer: the median grade over the lattice (the cutoff is
+// set from it), the spread, and how many spots the cutoff calls ore. A
+// resource with no spread has no ore anywhere -- every spot is median.
+static void DumpPitGrades(ResourceManager& rm, int gx, int gy)
+{
+    ProspectingGrid grid(3, gx, gy, rm);
+    const int n = grid.GetGridSize();
+    printf("\n=== Pit grades, cell (%d,%d), %dx%d lattice, ore = %.0f%% of the way from p5 to p95 ===\n",
+           gx, gy, n, n, EXC_PIT_ORE_SPLIT * 100.0f);
+    for (int d = 0; d < 4; d++)
+    {
+        const DepthLayer depth = static_cast<DepthLayer>(d);
+        std::map<ResourceType, std::vector<float>> all;
+        for (int y = 0; y < n; y++)
+            for (int x = 0; x < n; x++)
+                for (const auto& [type, f] : grid.GetGroundTruth(x, y, depth)) all[type].push_back(f);
+        printf("  layer %d:\n", d);
+        for (auto& [type, v] : all)
+        {
+            std::sort(v.begin(), v.end());
+            const PitGrades g = PitLayerGrades(grid, depth, type);
+            int ore = 0;
+            for (float f : v) if (g.high > 0.0f && f >= g.cutoff) ore++;
+            printf("    %-8s min %.3f  p5 %.3f  med %.3f  p95 %.3f  max %.3f  cutoff %.3f  ore spots %4d (%.0f%%)\n",
+                   ResourceTypeToString(type), v.front(), g.low, g.median, g.high, v.back(), g.cutoff,
+                   ore, 100.0f * static_cast<float>(ore) / static_cast<float>(n * n));
+        }
+    }
+}
+
 int main(int argc, char** argv)
 {
     int gx = 5;
@@ -231,6 +269,11 @@ int main(int argc, char** argv)
     rm.GenerateResourceMap(INSPECT_MAP_SEED);
 
     DumpParentCell(rm, gx, gy);
+    if (argc >= 5 && std::string(argv[4]) == "pit")
+    {
+        DumpPitGrades(rm, gx, gy);
+        return 0;
+    }
     DumpProspectingView(rm, gx, gy, tier);
 
     // Excavation's view at every tier, so the reach rings are visible.

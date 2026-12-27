@@ -1,0 +1,107 @@
+# The Pit in the Block — the excavation console as built
+
+**Status: BUILT** — direction A of the three on the "Excavation directions"
+design canvas (A · Pit in the block, B · Shaft and levels, C · Fleet on the
+map). The player picked A. This records what was built, the rules it runs on,
+and what was decided while building it.
+
+## The loop
+
+1. **Tap the cap** for the pit's first corner. The footprint follows the
+   pointer, in whole lattice spots.
+2. **Tap again** for the opposite corner.
+3. **Pull down** for the floor, and tap. Each bench is one depth layer
+   (0–12, 12–34, 34–68, 68–120 m) and steps in one spot per side.
+4. **Read the plan.** The column's PLAN tab and the ORE IN THE PLAN plate show:
+   - the rock to move, split into ore and waste, and the strip ratio
+   - ore and grade bench by bench
+   - **how the ore is known**: measured / indicated / inferred, on the
+     knowledge map's own key
+
+   When 30% or more of the ore is only inferred, the plate says
+   "— a bet" in amber.
+5. **START CUT.** The machine takes the pit out bench by bench, top down, in
+   rows. The bench tag on the ruler reads how far the bench is cut and how
+   many days the pit has left at the current rate.
+6. PAUSE / RESUME, or STOP (what was dug stays dug). A finished pit stays cut
+   into the block, and the next one can't overlap it.
+
+A right-click (or the console's cancel) steps back one stage of the drawing.
+
+## Rules
+
+| Rule | Where | Why |
+|---|---|---|
+| A bench is a depth layer, inset one spot per side per bench | `PitPlan::Bench` | A pit wall can't stand vertical. One spot per side is the coarsest step the lattice allows |
+| Deepest pit = min(4, (min(w,h)+1)/2) benches, and the tier's limit | `PitPlan::MaxBenchesFor`, `ExcavationSystem::MaxBenches` | The insets must leave a floor. The pull says WIDEN TO GO DEEPER or THIS TIER'S DEEPEST when it hits either |
+| **Ore is the richer half of its layer**: estimated grade ≥ the midpoint of the layer's 5th and 95th percentiles; a layer with less than 15% spread is uniform and all ore | `PitLayerGrades`, `EXC_PIT_ORE_SPLIT` | A cutoff at 1.15 × the median was tried first. H2 at cell (5,5) covers 70% of the lattice at a flat 0.51, so the median *was* the cluster and nothing was ore: "all waste". Percentiles find the cluster wherever it sits. Dump with `colony_inspect X Y 3 pit` |
+| The plan reads the **estimate**, never the truth; dug faces show the truth | `SummarisePit`, `ExcConsoleOre` | The plan is the bet, and the walls are what the bet found |
+| Knowledge class per spot comes from the survey console's knowledge model, at the bench's mid-depth | `ExcavationSystem::Summarise` | The two consoles must agree about what is known |
+| A plan is refused if a cut is running, it's too small for its depth, deeper than the tier, outside reach, or over a pit already dug | `CheckPlan` | Said in orange on PLAN while drawing, and in the log |
+| While a pit is planned, cut or paused, **the automation keeps its hands off**: spot, depth, pace and target stay the player's. AUTO still picks the machine, per bench | `ExcavationSystem::Dig`, `AdvanceCut` | The target flipping to "whatever this spot is mostly made of" mid-cut changed what the plan meant |
+| A chosen machine that can't reach a bench pauses the cut and says why. AUTO swaps to one that can | `AdvanceCut` | The player's pick is the player's call |
+| **Between pits**, the automation level decides: MANUAL waits for a pit; BASIC/TRAINED/EXPERT dig where they judge best, at their output cost | `ExcavationSystem::Dig` | MANUAL used to dig whatever spot was last clicked. The console has no spot picker, so that spot was invisible. BASIC stays the default, so an unopened unit still works |
+| ORE MEANS — the target — is the player's once picked | `ExcavationSystem::ChooseTarget` | Locked while a cut runs. The plan was read against it |
+
+## The view
+
+- **The block is the survey console's block**: same ground, cap, fog and
+  frame. The excavation console tilts it more steeply (0.62 rad against the
+  survey's 0.42), because at 0.42 a bench's near wall hid the floor below it
+  and a three-bench pit read as one slot. It is still fixed but for yaw.
+  See `../graphics/dark-plating.md` §10d.
+- The column is **DIG | PLAN**:
+  - DIG: the status row, the machine card, PACE and POWER CAP, OUT / GRADE /
+    WASTE / DILUTION, and BETWEEN PITS.
+  - PLAN: the plan, how the ore is known, the bench table, and ORE MEANS.
+  - The tab follows the phase on a phase *change* only, as the survey
+    console's does.
+- The dock holds the machines, the locked bays and AUTO.
+
+## Code
+
+| File | What |
+|---|---|
+| `src/Excavation/pit_plan.{h,cpp}` | `PitPlan` (geometry, bench order), `PitLayerGrades`, `PitOreStrength`, `SummarisePit` |
+| `src/Excavation/excavation_system.{h,cpp}` | `CutState`, `SetPlan` / `StartCut` / `PauseCut` / `ClearPlan`, `AdvanceCut`, `Summarise`, `ChooseTarget`, the console state `Dash()` |
+| `src/ui/exc_dash.{h,c}`, `exc_dash_internal.h` | the console: state, phases, gestures, the pit drawing, dock, plate, pill, tags, cursor |
+| `src/ui/exc_column.c` | DIG and PLAN |
+| `src/ui/holo3d.c` | `Holo3D_DrawPit` — benches cut into the block, ore on the dug faces |
+| `src/Engine/rendermanager.cpp` | `FeedExcavationConsole`, `ApplyExcavationActions`, the branch in `DrawModularUnitView` |
+| `tests/test_pit_plan.cpp`, `tests/test_dig_rate.cpp` | geometry, row order, the summary, refusals, the cut, the cutoff, MANUAL waiting |
+
+The panel this replaced is in
+[`../graveyard/excavation-shaft-panel.md`](../graveyard/excavation-shaft-panel.md).
+
+## Instruments
+
+- `tools/preview/preview.sh --module excavation --tier 3 --holes 4` plus:
+  - `--pit x0,y0,x1,y1,benches` with `--cut planned|cutting|paused|done` and
+    `--dig-days N` stage a pit
+  - `--gesture span|depth` shows a pit half drawn
+  - `--col dig|plan` holds the column tab
+  - `--ai 0..3` sets BETWEEN PITS
+  - `--yaw R` turns the block
+- `colony_inspect X Y 3 pit` dumps every resource's per-layer percentiles,
+  cutoff and ore share.
+- `/extraction/` (the extraction sandbox) reaches the console. Its controls
+  are under the SANDBOX chip in the header. `drive.py --bin colony_extraction`
+  plays it with a real pointer.
+
+## Open
+
+- **The rate against the tonnage.** One spot-layer is 1,000 t. In the sandbox,
+  a unit digs about 10–200 t/day. That is one excavator, with the survey,
+  operations and tier multipliers on top, and AUTO often picking the slow
+  auger. So a 30-spot pit runs to hundreds of game days. The days-to-go tag
+  makes this visible; it doesn't fix it. Two levers are already written down:
+  - `rebuild-plan.md` Phase 5: machine count from `EXC_MACHINE_COUNT_PER_TIER`,
+    1/2/4/8
+  - a balance pass (Phase 6)
+- AUTO's machine pick weighs precision by survey confidence at the spot. In a
+  pit, where the ore is already decided, it may deserve a different rule.
+- Parked by the player, not yet answered:
+  - Should a hole's dig profile feed excavation?
+  - Should core cards be comparable or sortable?
+  - What should the surface sweep and the three empty tool bays do?
+  - Should the cap be pale ice or lunar grey?

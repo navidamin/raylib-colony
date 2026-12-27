@@ -64,7 +64,7 @@ Vector2 DashPlace(Vector2 anchor, float y, float w, float h, float gap,
  * against it is exact, not an approximation, and it follows rotation and
  * zoom for free. Rightmost, because the ruler labels to its right and the
  * pane has room there; the leftmost edge would put the labels on the block. */
-void DashDrawHeightLog(void)
+void DashDrawHeightLog(float *rx, float *ry0, float *ry1)
 {
     if (!g_dashModel) return;
     static const float cu[4] = {0.0f, 1.0f, 1.0f, 0.0f};
@@ -94,6 +94,9 @@ void DashDrawHeightLog(void)
        used to land on 12 m whenever a depth was picked near the block's
        right edge */
     DashKeepOut_Add((Rectangle){x - 6.0f, top.y - 14.0f, 86.0f, bot.y - top.y + 28.0f});
+    if (rx) *rx = x;
+    if (ry0) *ry0 = top.y;
+    if (ry1) *ry1 = bot.y;
 }
 
 
@@ -563,3 +566,9 @@ void DashDrawCursor(const SurveyDashState *s)
     }
 }
 
+void DashDrawGrabHand(Vector2 p, bool closed) { DashDrawHand(p, closed); }
+
+void DashCursorTag(Vector2 at, const char *caption, const char *main, Color mainCol)
+{
+    DashDrawTag(at, caption, main, mainCol);
+}

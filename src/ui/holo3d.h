@@ -175,6 +175,34 @@ void            Holo3D_DrawCutaway  (Holo3DModel *m, const H3DState *st,
  * corner the cutaway cuts toward. */
 void            Holo3D_NearCorner   (const Holo3DModel *m, float *cu, float *cv);
 
+/* THE PIT. Excavation's opening in the block: up to H3D_PIT_MAX benches,
+ * each a box from its top (the cap when top01 < 0, else a flat depth) down
+ * to a flat floor, each inside the one above. Only the walls that face the
+ * viewer are drawn -- bed by bed, lit and meshed as the block's walls are,
+ * but never fogged, since a dug face is seen -- with each bench's floor in
+ * the bed it stands in. `oreAt` (0..1, optional) tints floor and walls where
+ * they cut ore, in `ore`. Call after Holo3D_Render; does nothing while the
+ * block is exploded. */
+#define H3D_PIT_MAX 4
+typedef struct H3DPitBench {
+    float u0, v0, u1, v1;           /* footprint, cap coordinates          */
+    float top01;                    /* < 0: the cap; else a flat depth     */
+    float floor01;                  /* the floor, as a fraction of column  */
+} H3DPitBench;
+typedef float (*H3DOreFn)(void *ctx, float u, float v, float depth01);
+typedef struct H3DPit {
+    int         count;
+    H3DPitBench bench[H3D_PIT_MAX];
+    H3DOreFn    oreAt;
+    void       *oreCtx;
+    Color       ore;
+    /* called once each bench is drawn, with that bench's clip still on --
+       what stands on its floor is hidden by the rim as the floor is */
+    void      (*onBench)(void *ctx, int bench);
+    void       *benchCtx;
+} H3DPit;
+void Holo3D_DrawPit(Holo3DModel *m, const H3DState *st, const H3DPit *pit);
+
 /* The controller from the JS `attach`, minus the DOM: the caller feeds it
  * pointer events in DESIGN space and it keeps the same easing. */
 void Holo3D_Tick  (H3DState *st, float dt, float now);
