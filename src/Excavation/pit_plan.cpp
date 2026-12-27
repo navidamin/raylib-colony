@@ -129,11 +129,16 @@ PitSummary SummarisePit(const PitPlan& plan, const ProspectingGrid& grid,
             const SpotEstimate est = estimator.EstimateAt(truth, median, conf,
                                                           grid.GetParentGridX(), grid.GetParentGridY(),
                                                           x, y, depth, target);
+            // A SHARE, so at most all of it. The engine is unit-agnostic --
+            // other callers hand it yields -- and its blind reading is the
+            // mean pushed up by a per-spot offset, which on ground that is
+            // mostly one element went past 1: the plan read "C 131%".
+            const float shown = std::clamp(est.shown, 0.0f, 1.0f);
             B.rockT += rock;
-            if (grades.high > 0.0f && est.shown >= cutoff)
+            if (grades.high > 0.0f && shown >= cutoff)
             {
                 B.oreT += rock;
-                B.metalT += rock * est.shown;
+                B.metalT += rock * shown;
                 B.classT[static_cast<int>(OreClassOf(conf))] += rock;
             }
             else

@@ -4,6 +4,8 @@
 #include "excavation_system.h"
 #include "pit_plan.h"
 
+#include <algorithm>
+
 // The pit (excavation console, direction A): a footprint and a number of
 // benches, each one depth layer, each stepped in one spot per side, cut
 // top-down. These pin the geometry the console draws, the figures the plan
@@ -227,4 +229,38 @@ TEST_CASE("the cutoff sits between a layer's background and its richest ground",
             REQUIRE(PitOreStrength(g.cutoff - 1e-3f, g) == 0.0f);
         }
     }
+}
+
+TEST_CASE("a grade is a share: never above 100%, however loose the estimate", "[pit]")
+{
+    // The estimate is the cell mean nudged by a per-spot offset, and nothing
+    // bounds that to a fraction: ground that is mostly one element read 131%
+    // C on the live page. Swept across cells and resources with nothing
+    // known, where the estimate is loosest.
+    DigSite fresh;
+    EstimateEngine est;
+    PitPlan p;
+    p.x0 = 0; p.y0 = 0; p.x1 = 31; p.y1 = 31;
+    p.benches = 4;
+    float worst = 0.0f;
+    for (int gy = 0; gy < 20; gy += 3)
+    {
+        for (int gx = 0; gx < 20; gx += 3)
+        {
+            ProspectingSystem ps(3, gx, gy, PitRM());
+            for (const auto& [type, f] : ps.GetGrid().GetGroundTruth(16, 16, DepthLayer::SURFACE))
+            {
+                (void)f;
+                PitSummary s = SummarisePit(p, ps.GetGrid(), fresh, est, type,
+                                            [](int, int, DepthLayer) { return 0.0f; });
+                worst = std::max(worst, s.grade);
+                for (int b = 0; b < s.benches; b++) worst = std::max(worst, s.bench[b].grade);
+                REQUIRE(s.grade <= 1.0f);
+                REQUIRE(s.grade >= 0.0f);
+                for (int b = 0; b < s.benches; b++) REQUIRE(s.bench[b].grade <= 1.0f);
+            }
+        }
+    }
+    INFO("worst grade " << worst);
+    REQUIRE(worst > 0.0f);
 }
