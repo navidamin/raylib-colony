@@ -478,13 +478,26 @@ static void XcPlan(const ExcDashState *s)
         if (f > 0.0f) { c2d_rect(cx, y, w * f, 10.0f, cls[i]); cx += w * f; }
     }
     y += 30.0f;
-    cx = x;
-    for (int i = 0; i < 3; i++)
+    /* the legend, squeezed to the column: "indicated 100%" ran it off the edge */
     {
-        c2d_rect(cx, y - 9.0f, 9.0f, 9.0f, cls[i]);
-        snprintf(b, sizeof(b), "%s %d%%", names[i], (int)(m->classT[i] / tot * 100.0f + 0.5f));
-        c2d_text(C2D_W500, 12.0f, b, cx + 13.0f, y, X_LABEL, C2D_ALIGN_LEFT, C2D_BASELINE_ALPHABETIC);
-        cx += 13.0f + c2d_measure(C2D_W500, 12.0f, b) + 12.0f;
+        char lg[3][32];
+        float lw = 0.0f;
+        for (int i = 0; i < 3; i++)
+        {
+            snprintf(lg[i], sizeof(lg[i]), "%s %d%%", names[i], (int)(m->classT[i] / tot * 100.0f + 0.5f));
+            lw += 13.0f + c2d_measure(C2D_W500, 12.0f, lg[i]) + (i < 2 ? 12.0f : 0.0f);
+        }
+        c2d_save();
+        c2d_translate(x, y);
+        if (lw > w) c2d_scale(w / lw, 1.0f);
+        cx = 0.0f;
+        for (int i = 0; i < 3; i++)
+        {
+            c2d_rect(cx, -9.0f, 9.0f, 9.0f, cls[i]);
+            c2d_text(C2D_W500, 12.0f, lg[i], cx + 13.0f, 0.0f, X_LABEL, C2D_ALIGN_LEFT, C2D_BASELINE_ALPHABETIC);
+            cx += 13.0f + c2d_measure(C2D_W500, 12.0f, lg[i]) + 12.0f;
+        }
+        c2d_restore();
     }
     y += 30.0f;
 
