@@ -215,9 +215,10 @@ private:
                           float zoomK, int w, int h, float sx = 1.0f);
     // The one surface's skirt: pieces of ground round a window rung's
     // picture, in the window's own projection, so a drag uncovers ground
-    // and not the globe. Each is a quarter of the picture, at a little
-    // over a third of its pixels; built one a frame, the visible first,
-    // then a ring beyond the screen; dropped when the window moves.
+    // and not the globe. Each is a quarter of the picture's side, at a
+    // little over a third of its pixels; built one a frame, the visible
+    // first, then a ring beyond the screen once nothing else is building;
+    // dropped when the window moves.
     struct SkirtPiece
     {
         int i = 0, j = 0;                   // window km / piece side, floored
@@ -350,11 +351,13 @@ private:
     // cache on landing; out of one it is the window the district drew.
     struct GlobeLanding
     {
-        SurfaceCanvas canvas;               // into a district, unless cached
+        SurfaceCanvas canvas;               // into a district, unless cached; built
+                                            // from when the pointer rests on the globe
         RenderTexture2D low = {};           // its tone, over cells (ToneMatch)
         Texture2D photoLow = {};            // the photograph's, over the same cells
         double toneAt = -1.0;               // when they were made
         double lateAt = -1.0;               // a cached window that came in flight: when
+        int piecesBefore = 0;               // built while the pointer rested, before the click
         int serial = -1;                    // the controller's FlightSerial
         bool active = false;                // a canvas is waiting to land
         double latDeg = 0.0, lonDeg = 0.0;  // the window's centre
@@ -363,6 +366,7 @@ private:
     };
     GlobeLanding landing;
     void UpdateGlobeLanding(const SiteSelectionController& ctl, int w, int h);
+    void PrepareGlobeLanding(const SiteSelectionController& ctl, int w);
     bool GlobeLandingDetail(const SiteSelectionController& ctl, int w, int h,
                             LunarGlobeDetail* out);
     void LandGlobeLanding(const SiteSelectionController& ctl);

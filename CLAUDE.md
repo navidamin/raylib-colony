@@ -475,8 +475,11 @@ other pictures stay while the player is on that site, and Esc flies back
 up through them, finest first (`DiveCovers` decides whether they still
 fit the way up; after a drag at the site they do not, and new ones are
 built in flight). The claim's flight off the globe does the same for the
-district: its window is built a piece a frame as the globe turns and
-zooms (waiting the flight's first half for the relief tiles), laid into
+district: its window is built a piece a frame from the moment the pointer
+rests on the globe (`GlobeRestPoint`, `PrepareGlobeLanding`; a click a
+pixel or two away claims the rested place, so it is the same window), the
+rest as the globe turns and zooms (waiting the flight's first half for
+the relief tiles), laid into
 the globe where it lies as it outgrows the photograph, and adopted on
 landing (`GlobeLanding`, `UpdateGlobeLanding`; the flight's own camera,
 `FlightGlobeView`, is not held to `ORBITAL_ZOOM_MAX`, so it lands at the

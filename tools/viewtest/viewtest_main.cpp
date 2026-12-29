@@ -582,6 +582,12 @@ static bool ScriptedFounding(ViewTestContext& ctx, double lat, double lon, bool 
 
     if (!StepAt(ctx, lat, lon, false)) return false;
     if (shots) Shot(ctx, "orbital");
+    // The second colony's pointer rests a while first, as a mouse does:
+    // its district is built ahead, a piece a frame, and the flight
+    // finishes what is left (the first's is built all in flight, as a
+    // tap's would be).
+    if (!shots)
+        for (int k = 0; k < 36; k++) StepAt(ctx, lat, lon, false);
     StepAt(ctx, lat, lon, true, false);                     // claim: a live flight
     Fly(ctx, "flight1", shots);
     if (ctx.flow.Controller().Level() != 1) return false;

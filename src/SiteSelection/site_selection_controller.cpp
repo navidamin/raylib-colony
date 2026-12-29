@@ -54,6 +54,15 @@ double GlobeZoomForWindow(double spanKm, int screenW, int screenH)
     return 1737.4 * screenH / (std::min(screenW, screenH) * 0.46 * spanKm);
 }
 
+// The globe's rest: how still, and for how long, before the place under
+// the pointer is taken as the claim to come (the dive's DIVE_REST_S).
+const float GLOBE_REST_PX = 2.0f;
+const float GLOBE_REST_S = 0.4f;
+// A click this near the rest claims the rested place even if the pointer
+// jumped there this frame: a finger's second tap (the first only aims)
+// rarely lands on the same pixel.
+const float GLOBE_REST_TAP_PX = 12.0f;
+
 float FlightSeconds(double zoomRatio)
 {
     float octaves = std::log2((float)std::max(1.001, zoomRatio));
@@ -294,6 +303,11 @@ void SiteSelectionController::Update(const SurveyInput& in, int screenW, int scr
     // ---------- state that depends on the pointer ----------
     hover = region;
     onGround = false;
+    // The rest as it stood before this frame: a click near it claims it.
+    const bool restWas = level == 0 && !flight.active && !founded && restOnGround
+                      && restS >= GLOBE_REST_S
+                      && Vector2Distance(in.pointer, restPointer) <= GLOBE_REST_TAP_PX;
+    const double restWasLat = restLat, restWasLon = restLon;
     if (level == 0)
     {
         // The same projection the globe's shader draws with, inverted --
@@ -304,9 +318,34 @@ void SiteSelectionController::Update(const SurveyInput& in, int screenW, int scr
             onGround = true;
             hover = IdentifyRegion(dem, hoverLat, hoverLon);
         }
+        // Still: the pointer within a pixel or two of where it stopped,
+        // the globe not turned or zoomed under it since.
+        const OrbitalCamera cam = GetOrbitalCamera();
+        const float dx = in.pointer.x - restPointer.x, dy = in.pointer.y - restPointer.y;
+        const bool still = dx * dx + dy * dy <= GLOBE_REST_PX * GLOBE_REST_PX
+            && std::fabs(cam.subLatDeg - restCamLat) < 1e-9
+            && std::fabs(std::remainder(cam.subLonDeg - restCamLon, 360.0)) < 1e-9
+            && std::fabs(cam.zoom - restCamZoom) <= 1e-9 * cam.zoom;
+        if (still && !flight.active)
+        {
+            restS += std::max(0.0f, in.dt);
+        }
+        else
+        {
+            restPointer = in.pointer;
+            restCamLat = cam.subLatDeg;
+            restCamLon = cam.subLonDeg;
+            restCamZoom = cam.zoom;
+            restS = 0.0f;
+            restOnGround = onGround;
+            restLat = hoverLat;
+            restLon = hoverLon;
+        }
     }
     else
     {
+        restS = 0.0f;
+        restPointer = Vector2{ -1.0e6f, -1.0e6f };
         SurveyCursor* c = CursorMut();
         // What is on screen right now, which zoom changes: the widened
         // window across and the rung's own span down, both opened up by
@@ -357,7 +396,18 @@ void SiteSelectionController::Update(const SurveyInput& in, int screenW, int scr
     if (descend && onGround && !in.uiConsumedClick)
     {
         if (in.hintKey) return;             // clicking a card row is not a move
-        if (level == 0) pending = Pending::CLAIM;
+        if (level == 0)
+        {
+            pending = Pending::CLAIM;
+            // Where the pointer rested: the place the district was built
+            // for while it did, a few pixels at most from this one.
+            if (restWas)
+            {
+                hoverLat = restWasLat;
+                hoverLon = restWasLon;
+                hover = IdentifyRegion(dem, hoverLat, hoverLon);
+            }
+        }
         else if (siteRung)
         {
             // The cursor here IS the base's footprint, so a click is
@@ -615,6 +665,15 @@ void SiteSelectionController::BeginGlobeAscent(const SurveyCursor& left, float l
     flight.seconds = FlightSeconds(flight.fromGZoom / flight.toGZoom);
     flight.active = true;
     flightSerial++;
+}
+
+bool SiteSelectionController::GlobeRestPoint(double* latDeg, double* lonDeg) const
+{
+    if (level != 0 || flight.active || founded || !restOnGround || restS < GLOBE_REST_S)
+        return false;
+    *latDeg = restLat;
+    *lonDeg = restLon;
+    return true;
 }
 
 bool SiteSelectionController::FlightDistrict(SurveyCursor* out, float* zoomK) const

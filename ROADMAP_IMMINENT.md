@@ -242,6 +242,23 @@ one frame; (5) eased wheel zoom, pinch, momentum.
   screen lands at the district's scale too. In a browser the pieces wait
   for the relief tiles through the flight's first half, so the window is
   not built again whole after landing.
+- Done 2026-12-29, the zoom's lag: playtested, the claim's flight
+  stuttered. Measured: a district piece of the 3 x 3 was 70 ms of CPU
+  natively (heights 22, spline and upload 26, roughness 15, albedo 5) and
+  75-145 ms in a browser, a slow frame each through the flight's second
+  half. Now (1) the district is built from the moment the pointer rests
+  on the globe, as the dive's pictures are at the district, so with a
+  mouse the flight finds most or all of it built (the walk's second
+  colony: 14 of 25 pieces before the click); a touch's first tap aims,
+  so the build starts there; (2) the flights' pictures are 5 x 5 pieces,
+  the work the same, a frame's share a third: longest claim piece in the
+  browser 55 ms (was 143), dive pieces 36 ms; (3) the skirt round a
+  window rung is in pieces a quarter of the picture's side, not half
+  (21-47 ms in a browser, was 85-190 ms, one every tenth of a second
+  for seconds after each landing), and its ring beyond the screen waits
+  while the dive the pointer rests over is building. A browser has one
+  thread, so a piece is still a frame's work: moving it off the frame
+  (a worker) is the remaining step if a playtest still feels it.
 
 ## Recent Completions (2026-09-24)
 

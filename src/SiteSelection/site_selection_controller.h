@@ -193,6 +193,11 @@ public:
     {
         return (flight.kind == 4) ? flight.fromGZoom : flight.toGZoom;
     }
+    // On the globe: where the pointer has rested a moment, the globe still
+    // under it -- the claim a click there makes, so the renderer can build
+    // the district ahead. A click within a few pixels of the rest (a
+    // finger's second tap) claims exactly this place. False anywhere else.
+    bool GlobeRestPoint(double* latDeg, double* lonDeg) const;
     // The dive a click would fly from here, now: on a window rung above
     // the site, still, not dragged. False anywhere else.
     bool NextDivePath(SurveyDivePath* out) const;
@@ -279,6 +284,13 @@ private:
     int flightSerial = 0;
     bool ascentFlies = false;
     int lastScreenW = 0, lastScreenH = 0;      // Update's, for the flights Commit begins
+    // The globe's rest (GlobeRestPoint): where the pointer stopped, the
+    // camera then, how long it has stayed, and the ground under it.
+    Vector2 restPointer = { -1.0e6f, -1.0e6f };
+    double restCamLat = 0.0, restCamLon = 0.0, restCamZoom = 0.0;
+    float restS = 0.0f;
+    bool restOnGround = false;
+    double restLat = 0.0, restLon = 0.0;
     bool landed = false;
     bool rungChanged = false;
 

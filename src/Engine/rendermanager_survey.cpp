@@ -441,10 +441,18 @@ void RenderManager::SurveyDrawGlobeRung(const SiteSelectionController& ctl,
 {
     ClearBackground(SV_SPACE);
     if (dive.planned) ReleaseDive();
-    if (landing.serial >= 0 && (landing.canvas.n > 0 || landing.toneAt >= 0.0)) ReleaseGlobeLanding();
+    // What a flight left (out to here, or a claim that did not land) goes;
+    // a district being built for where the pointer rests stays.
+    if (landing.serial >= 0 && (landing.canvas.n > 0 || landing.toneAt >= 0.0))
+    {
+        ReleaseGlobeLanding();
+        landing.serial = -1;
+        landing.spanKm = 0.0f;
+    }
     if (LunarGlobeReady())
     {
         UpdateGlobeDetail(w, h);
+        PrepareGlobeLanding(ctl, w);
         LunarGlobeDetail detail;
         DrawLunarGlobe(w, h, CurrentGlobeDetail(w, h, &detail) ? &detail : nullptr);
     }
@@ -659,7 +667,12 @@ void RenderManager::SurveyDrawGround(const SurveyCursor& cursor, const SurveyVie
 // (scaleLatDeg) so they meet it and each other edge to edge. A piece the
 // screen needs is built at once, on whatever relief has arrived, and again
 // when the rest is in; the ring beyond waits for its relief, so a piece is
-// built once.
+// built once, and for the dive the pointer rests over, which comes first.
+// A piece is a quarter of the picture's side: half was 170 km at the
+// district, 85-190 ms a piece in a browser, a slow frame every tenth of a
+// second for seconds after each landing (2026-12-29).
+const int SKIRT_MAX_PIECES = 64;
+
 void RenderManager::ReleaseSkirt()
 {
     for (SkirtPiece& p : skirtPieces)
@@ -673,7 +686,7 @@ void RenderManager::SurveyDrawSkirt(const SurveyCursor& cursor, const SurveyView
 {
     if (!SurfaceGroundInUse() || !TerrainChainOnGpu() || cursor.windowSpanKm <= 0.0)
         return;
-    const float pieceKm = WindowTextureSpanKm(cursor.windowSpanKm) * 0.5f;
+    const float pieceKm = WindowTextureSpanKm(cursor.windowSpanKm) * 0.25f;
     if (cursor.windowLatDeg != skirtLat || cursor.windowLonDeg != skirtLon
         || pieceKm != skirtPieceKm)
     {
@@ -747,7 +760,11 @@ void RenderManager::SurveyDrawSkirt(const SurveyCursor& cursor, const SurveyView
     LunarPoint here;
     here.latDeg = cursor.windowLatDeg;
     here.lonDeg = cursor.windowLonDeg;
-    if (!want && now - skirtLastBuild > 0.1
+    bool diveBuilding = false;
+    if (dive.planned)
+        for (const DivePicture& dp : dive.pictures)
+            if (!dp.canvas.Ready()) diveBuilding = true;
+    if (!want && !diveBuilding && now - skirtLastBuild > 0.1
         && CachedTerrainWindow(here, WindowTextureSpanKm(cursor.windowSpanKm)))
     {
         for (int j = j0 - 1; j <= j1 + 1; j++)
@@ -769,7 +786,7 @@ void RenderManager::SurveyDrawSkirt(const SurveyCursor& cursor, const SurveyView
 
     double lat = 0.0, lon = 0.0;
     centre(wantI, wantJ, &lat, &lon);
-    int res = std::max(64, (TerrainGpuWindowRes(GetScreenWidth()) * 3 / 8) & ~7);
+    int res = std::max(64, (TerrainGpuWindowRes(GetScreenWidth()) * 3 / 16) & ~7);
     TerrainGpuChain chain;
     bool relief = false;
     if (!GenerateSurfaceWindowGPU(lat, lon, S, res, &chain, &relief, skirtLat)) return;
@@ -778,8 +795,8 @@ void RenderManager::SurveyDrawSkirt(const SurveyCursor& cursor, const SurveyView
     SkirtPiece* p = find(wantI, wantJ);
     if (!p)
     {
-        // At most sixteen: the least recently drawn goes.
-        if (skirtPieces.size() >= 16)
+        // At most SKIRT_MAX_PIECES: the least recently drawn goes.
+        if ((int)skirtPieces.size() >= SKIRT_MAX_PIECES)
         {
             auto old = std::min_element(skirtPieces.begin(), skirtPieces.end(),
                 [](const SkirtPiece& a, const SkirtPiece& b) { return a.lastUsed < b.lastUsed; });
@@ -1128,6 +1145,7 @@ void RenderManager::StepGlobeDetail()
         d.buildMs += ms;
         d.longestMs = std::max(d.longestMs, ms);
         d.next++;
+        pieceFrame = surveyFrame;
         if (!globeDetailImmediate) break;
     }
     if (d.next < total) return;
@@ -1184,6 +1202,12 @@ namespace
 {
 
 const double DIVE_FADE_S = 0.15;        // a picture that arrives late fades in
+// The flights' pictures are built in 5 x 5 pieces: the work is the same as
+// 3 x 3 (each piece reads its relief over half as much again round it),
+// but a frame carries a third of it -- a 3 x 3 district piece took 70 ms
+// of CPU natively and up to 145 ms in a browser, a slow frame at a time
+// through the flight (2026-12-29).
+const int SURFACE_CANVAS_PIECES = 5;
 bool g_diveFailed = false;              // the surface would not build: stop asking
 
 // The landing window's east-west scale against the rung's own: windows are
@@ -1379,7 +1403,7 @@ void RenderManager::PlanDive(const SurveyCursor& c, const SurveyDivePath& path, 
         p.xKm = camX;
         p.yKm = camY;
         p.zoom = (float)zoom;
-        StartSurfaceCanvas(p.canvas, lat, lon, span, pres, 3, siteLat);
+        StartSurfaceCanvas(p.canvas, lat, lon, span, pres, SURFACE_CANVAS_PIECES, siteLat);
         dive.pictures.push_back(p);
     }
     LunarPoint site;
@@ -1392,7 +1416,8 @@ void RenderManager::PlanDive(const SurveyCursor& c, const SurveyDivePath& path, 
         p.yKm = dive.siteYKm;
         p.zoom = (float)(c.windowSpanKm / c.footprintKm);
         p.destination = true;
-        StartSurfaceCanvas(p.canvas, siteLat, siteLon, dive.siteSpanKm, res, 3, siteLat);
+        StartSurfaceCanvas(p.canvas, siteLat, siteLon, dive.siteSpanKm, res,
+                           SURFACE_CANVAS_PIECES, siteLat);
         dive.pictures.push_back(p);
     }
 }
@@ -1741,18 +1766,34 @@ void RenderManager::UpdateGlobeLanding(const SiteSelectionController& ctl, int w
             g_diveFailed = true;
             ReleaseGlobeLanding();
         }
+
         else if (landing.active && landing.canvas.Ready())
         {
             LandingTone(landing, landing.canvas.target.texture);
         }
         return;
     }
+    SurveyCursor d;
+    float zoomK = 1.0f;
+    const bool district = ctl.FlightDistrict(&d, &zoomK);
+    // The claim of the place the pointer rested on: its district is
+    // already built, or partly, and the flight finishes it.
+    if (district && kind == 1 && landing.serial < 0 && landing.active
+        && landing.canvas.n > 0
+        && std::fabs(landing.latDeg - d.windowLatDeg) < 1e-9
+        && std::fabs(std::remainder(landing.lonDeg - d.windowLonDeg, 360.0)) < 1e-9
+        && landing.spanKm == WindowTextureSpanKm(d.windowSpanKm))
+    {
+        landing.serial = ctl.FlightSerial();
+        landing.piecesBefore = landing.canvas.next;
+        landing.startedAt = GetTime();
+        return;
+    }
     ReleaseGlobeLanding();
     landing.serial = ctl.FlightSerial();
     landing.spanKm = 0.0f;
-    SurveyCursor d;
-    float zoomK = 1.0f;
-    if (!ctl.FlightDistrict(&d, &zoomK)) return;
+    landing.piecesBefore = 0;
+    if (!district) return;
     landing.latDeg = d.windowLatDeg;
     landing.lonDeg = d.windowLonDeg;
     landing.startedAt = GetTime();
@@ -1787,9 +1828,54 @@ void RenderManager::UpdateGlobeLanding(const SiteSelectionController& ctl, int w
     if (!DiveStreams() || std::fabs(d.windowLatDeg) > 84.0)
         return;
     StartSurfaceCanvas(landing.canvas, d.windowLatDeg, d.windowLonDeg, landing.spanKm,
-                       TerrainGpuWindowRes(w), 3, d.windowLatDeg);
+                       TerrainGpuWindowRes(w), SURFACE_CANVAS_PIECES, d.windowLatDeg);
     landing.active = true;
     (void)h;
+}
+
+// On the globe: once the pointer has rested a moment, the district a click
+// there would land on is built, a piece a frame (after the deep zoom's, if
+// it is building one) and once its relief is in, so with a mouse the claim
+// finds most or all of it built. Only while it rests: a globe being turned
+// or a pointer moving builds nothing. A rest somewhere else lets it go.
+void RenderManager::PrepareGlobeLanding(const SiteSelectionController& ctl, int w)
+{
+    double lat = 0.0, lon = 0.0;
+    if (!DiveStreams() || !ctl.GlobeRestPoint(&lat, &lon)
+        || std::fabs(lat) > SITE_POLAR_FRAME_LAT_DEG)
+        return;
+    const SurveyCursor d = MakeSurveyCursor(1, lat, lon);
+    const float span = WindowTextureSpanKm(d.windowSpanKm);
+    const bool same = landing.spanKm == span
+        && std::fabs(landing.latDeg - d.windowLatDeg) < 1e-9
+        && std::fabs(std::remainder(landing.lonDeg - d.windowLonDeg, 360.0)) < 1e-9;
+    if (!same)
+    {
+        ReleaseGlobeLanding();
+        landing.serial = -1;
+        landing.latDeg = d.windowLatDeg;
+        landing.lonDeg = d.windowLonDeg;
+        landing.spanKm = span;
+        LunarPoint centre;
+        centre.latDeg = d.windowLatDeg;
+        centre.lonDeg = d.windowLonDeg;
+        if (CachedTerrainWindow(centre, span)) return;
+        StartSurfaceCanvas(landing.canvas, d.windowLatDeg, d.windowLonDeg, span,
+                           TerrainGpuWindowRes(w), SURFACE_CANVAS_PIECES, d.windowLatDeg);
+        landing.active = true;
+    }
+    SurfaceCanvas& cv = landing.canvas;
+    if (!landing.active || cv.n == 0 || cv.Ready() || pieceFrame == surveyFrame) return;
+    if (!ReliefWindowSettled(cv.latDeg, cv.lonDeg, SurfaceCanvasReliefKm(cv), cv.scaleLatDeg))
+        return;
+    if (!StepSurfaceCanvas(cv))
+    {
+        TraceLog(LOG_WARNING, "TERRAIN: claim: the surface did not build; none from now on");
+        g_diveFailed = true;
+        ReleaseGlobeLanding();
+        return;
+    }
+    pieceFrame = surveyFrame;
 }
 
 bool RenderManager::GlobeLandingDetail(const SiteSelectionController& ctl, int w, int h,
@@ -1892,8 +1978,10 @@ void RenderManager::LandGlobeLanding(const SiteSelectionController& ctl)
             cv.target = RenderTexture2D{};
         }
     }
-    TraceLog(LOG_INFO, "TERRAIN: claim, the district's window in %d pieces, %.0f ms of work, "
-             "longest piece %.0f ms, flight %.2f s; %s", cv.n * cv.n, cv.buildMs, cv.longestMs,
+    const int inFlight = before - landing.piecesBefore;
+    TraceLog(LOG_INFO, "TERRAIN: claim, the district's window in %d pieces: %d before the click, "
+             "%d in flight; %.0f ms of work, longest piece %.0f ms, flight %.2f s; %s",
+             cv.n * cv.n, landing.piecesBefore, std::max(0, inFlight), cv.buildMs, cv.longestMs,
              GetTime() - landing.startedAt, landed.c_str());
     ReleaseGlobeLanding();
 }
