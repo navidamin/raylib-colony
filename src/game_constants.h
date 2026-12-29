@@ -74,6 +74,7 @@ const float SURVEY_BASE_PROGRESS_T3 = 0.45f;         // T3: +45% base per scan
 const float SURVEY_UNSCANNED_EFFICIENCY = 0.35f;      // Extraction efficiency with 0% survey
 const float SURVEY_SCANNED_BONUS = 0.65f;             // Max additional efficiency from survey
 const float SURVEY_MARKED_SITE_BONUS = 0.15f;         // Additive bonus for marked sites
+const float EMERGENCY_HARVEST_WEAR_PER_SEC = 0.005f;  // Extra fleet wear under EMERGENCY_HARVEST
 
 // Campaign constants
 const int CAMPAIGN_QUEUE_CAP_T2 = 10;                // Max queued cells at T2

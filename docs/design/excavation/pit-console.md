@@ -84,20 +84,66 @@ The panel this replaced is in
   - `--yaw R` turns the block
 - `colony_inspect X Y 3 pit` dumps every resource's per-layer percentiles,
   cutoff and ore share.
+- `colony_pit_timing` times a typical pit at each tier through a real unit's
+  `Update()`. It prints every factor on the dig rate and their product, what
+  each machine moves, and five days between pits at 60 fps with the frame
+  cost. `trace TIER [DAYS]` logs a pit day by day; `between TIER [DAYS]` runs
+  the automation alone.
+- `colony_sim` checks the design's claims across five kinds of player. Its
+  HANDS-ON player digs through pits.
 - `/extraction/` (the extraction sandbox) reaches the console. Its controls
   are under the SANDBOX chip in the header. `drive.py --bin colony_extraction`
   plays it with a real pointer.
 
+## Balance
+
+A pit's time is its ground over the dig rate, and the two were tuned apart. A
+spot-layer was 1,000 t, set for "two to three game days at full pace" on the
+old 8 x 8 lattice. The lattice is now 32 x 32, so the same ground holds sixteen
+times the spots, and no unit reaches full pace. Measured through the real unit,
+a 4 x 4 first pit took **598 game days**, over three hours at x1. Tiers 2 and 3
+never finished at all, and one fault underneath made that worse.
+
+What changed, in order of how much it cost:
+
+| | Before | Now |
+|---|---|---|
+| **The fleet** | The unit kept its own excavator list. Its wear was charged three ways (clock, work, and every machine charged the whole fleet's work) and never repaired. A tier-3 fleet was down to one machine within days | `EXC_MACHINE_COUNT_PER_TIER` only. Wear is **time in the shop**: `DigEngine::Availability` = 1 / (1 + wear rate x 3 game days). The wheel flat out is in the shop 14% of the day, the auger 2.5% (graveyard: `excavation-fleet-counter.md`) |
+| **The spot-layer** | 1,000 t | **25 t** (`EXC_DEPLETION_PER_MASS` 0.04), set from the pit |
+| **Automation inside a pit** | Charged its 15% | Free. The console says the cost is "between pits" |
+| **The end of a spot** | Tapered to a fifth of the rate over its last quarter (+40% per spot) | A bench is cut whole: no taper in a cut. Between pits the face still tapers |
+| **The pace a pit starts at** | Whatever BASIC had left on the dial, 0.6 of the ceiling | Flat out (`DigEngine::FullPace()`) when a plan starts fresh. The dial is the player's from there |
+| **A long tick** | Could empty a spot with time to spare and charge the rest to dead ground | The spare time carries on to the next spot (`EXC_MAX_SPOTS_PER_DIG`) |
+
+A typical pit at each tier, cut by AUTO through the real unit on unsurveyed
+ground (`colony_pit_timing`):
+
+| Tier | Pit | Rock | Game days | At x1 |
+|---|---|---|---|---|
+| 0 | 4 x 4, 1 bench | 400 t | 10 | 3.3 min |
+| 1 | 6 x 6, 2 benches | 1.3 kt | 8 | 2.7 min |
+| 2 | 10 x 10, 3 benches | 5 kt | 12 | 4.0 min |
+| 3 | 14 x 14, 4 benches | 12.6 kt | 8 | 2.7 min |
+
+Surveyed ground digs up to three times faster (survey multiplier 0.35 to 1.0,
+1.15 on a marked site). Between pits the automation moves about 40% of what a
+pit does: its 15% cost, BASIC's cautious pace, and the slow scrape at the end of
+each face. Planning a pit is the better way to dig, which is the point.
+
+**The one knob** is `EXC_DEPLETION_PER_MASS`. It sets pit time and how long the
+ground lasts together. At 25 t, tier 0's reach (8 x 8, one bench, 64
+spot-layers) holds 1,600 t: about 37 game days of digging, 12 minutes at x1.
+At tier 3, eight pits of the size above work out the whole block. Doubling the
+spot-layer doubles both.
+
 ## Open
 
-- **The rate against the tonnage.** One spot-layer is 1,000 t. In the sandbox,
-  a unit digs about 10–200 t/day. That is one excavator, with the survey,
-  operations and tier multipliers on top, and AUTO often picking the slow
-  auger. So a 30-spot pit runs to hundreds of game days. The days-to-go tag
-  makes this visible; it doesn't fix it. Two levers are already written down:
-  - `rebuild-plan.md` Phase 5: machine count from `EXC_MACHINE_COUNT_PER_TIER`,
-    1/2/4/8
-  - a balance pass (Phase 6)
+- **When the reachable ground runs out.** Pits of minutes make a block's life
+  a few dozen pits. What a unit does when its block is worked out (move,
+  re-site, deepen past bench 4) is not designed.
+- **A pit cannot be deepened.** A plan may not overlap a pit already dug, so
+  ground under a one-bench pit is lost to planning. Plan deep, or the console
+  should allow a pit to be extended downward.
 - AUTO's machine pick weighs precision by survey confidence at the spot. In a
   pit, where the ore is already decided, it may deserve a different rule.
 - Parked by the player, not yet answered:

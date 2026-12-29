@@ -94,8 +94,17 @@ SpotEstimate EstimateEngine::Estimate(const ProspectingGrid& grid,
                                       int x, int y, DepthLayer depth,
                                       ResourceType target) const
 {
+    return Estimate(grid, tray, site, x, y, depth, target,
+                    site.GetCellMeanYield(grid, depth, target));
+}
+
+SpotEstimate EstimateEngine::Estimate(const ProspectingGrid& grid,
+                                      const SampleTray& tray,
+                                      const SiteView& site,
+                                      int x, int y, DepthLayer depth,
+                                      ResourceType target, float cellMean) const
+{
     float trueValue = site.GetTargetYield(grid, x, y, depth, target);
-    float cellMean = site.GetCellMeanYield(grid, depth, target);
     float confidence = site.GetConfidence(grid, tray, x, y, depth);
 
     return EstimateAt(trueValue, cellMean, confidence,

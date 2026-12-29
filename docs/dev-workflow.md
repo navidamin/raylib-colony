@@ -144,6 +144,20 @@ Uses the same fixed seed as the preview tool, so its numbers describe the
 world the screenshots show. Reach for this the moment a displayed value looks
 implausible.
 
+**`colony_pit_timing`** answers "how long does a pit take?" through a real
+unit's `Update()`, never through the constants alone:
+
+```bash
+cmake --build build --target colony_pit_timing
+./build/src/colony_pit_timing               # a typical pit per tier, every factor
+./build/src/colony_pit_timing trace 2 30    # tier 2's pit, day by day
+./build/src/colony_pit_timing between 3 5   # no pit: the automation, at 60 fps
+```
+
+Its factor line multiplies out to what the unit moved. When the two disagree
+something is missing from the stack, as unrepaired wear was when it cost a
+tier-3 fleet seven of its eight machines.
+
 **`colony_measure_clusters`** answers distribution questions the same way —
 statistics over the whole planet rather than a dump of one cell:
 
@@ -184,6 +198,11 @@ NODE_PATH=/opt/node22/lib/node_modules node tools/shell-test/shell_test.js --sho
 - Headless rendering needs X11 + software GL; `preview.sh` sets this up
   (`xvfb-run`, `LIBGL_ALWAYS_SOFTWARE=1`). System packages are listed in
   `tools/preview/README.md`.
+- **`Illegal instruction` from every headless tool** (preview, drive.py,
+  visdiff, c2dtest) with the fault in an `llvmpipe-N` thread is llvmpipe's
+  JIT using CPU features the container does not actually have. It is not the
+  game. `export GALLIUM_OVERRIDE_CPU_CAPS=avx` and run the tool unchanged:
+  the gates read the same figures (visdiff 1.12%, toolrack 1.80%).
 - Chromium and Playwright are preinstalled at `/opt/pw-browsers/` and
   `/opt/node22/lib/node_modules`. Never run `playwright install`.
 

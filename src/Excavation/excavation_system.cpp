@@ -259,6 +259,11 @@ void ExcavationSystem::SelectAutoMachine(const ProspectingSystem& prospecting)
     activeMachine = best;
 }
 
+int ExcavationSystem::MachineCount() const
+{
+    return EXC_MACHINE_COUNT_PER_TIER[std::clamp(tier, 0, 3)];
+}
+
 DigResult ExcavationSystem::Dig(ProspectingSystem& prospecting,
                                 int machineCount, float externalMultiplier,
                                 float deltaTime)
@@ -294,38 +299,94 @@ DigResult ExcavationSystem::Dig(ProspectingSystem& prospecting,
         return lastResult;
     }
 
-    // A machine that cannot reach this depth digs nothing at all, which would
-    // silently stall an unattended unit. Fall back to the deepest layer the
-    // active machine can actually work.
-    if (!DigEngine::CanMachineWorkDepth(activeMachine, selectedDepth))
+    // Automation costs efficiency against a player making the same calls --
+    // between pits. Inside a pit the player made them: the footprint, the
+    // floor, what counts as ore. The console says the cost is "between pits",
+    // and that is where it is charged.
+    const float aiEfficiency = cutting ? 1.0f
+        : AutoPilot::EfficiencyFor(aiLevel == AiLevel::OFF ? AiLevel::OFF
+                                                           : std::min(aiLevel, MaxAiLevel()));
+
+    DigOptions options;
+    options.wholeFace = cutting;
+    options.extraWearPerSec = extraWearPerSec;
+
+    // A spot-layer holds tens of tonnes, so a long tick -- a stalled frame, a
+    // headless step of a whole second, a tier-3 fleet -- can empty one with
+    // time to spare. The spare time goes to the next spot rather than being
+    // charged against a spot that is already gone: the dig is cut back to
+    // what was left, and the rest of the interval carries on.
+    DigResult total;
+    total.dtSeconds = std::max(0.0f, deltaTime);
+    float dtLeft = total.dtSeconds;
+    for (int step = 0; step < EXC_MAX_SPOTS_PER_DIG; step++)
     {
-        int deepest = DigEngine::GetMachine(activeMachine).maxDepthLayers - 1;
-        selectedDepth = static_cast<DepthLayer>(std::clamp(deepest, 0, 3));
+        if (step > 0)
+        {
+            if (cutting)
+            {
+                if (cutState != CutState::CUTTING || !AdvanceCut(prospecting)) break;
+            }
+            else
+            {
+                MoveToNextSpot(prospecting);
+                if (worked.IsExhausted(selectedSpotX, selectedSpotY, selectedDepth)) break;
+            }
+        }
+
+        // A machine that cannot reach this depth digs nothing at all, which
+        // would silently stall an unattended unit. Fall back to the deepest
+        // layer the active machine can actually work.
+        if (!DigEngine::CanMachineWorkDepth(activeMachine, selectedDepth))
+        {
+            int deepest = DigEngine::GetMachine(activeMachine).maxDepthLayers - 1;
+            selectedDepth = static_cast<DepthLayer>(std::clamp(deepest, 0, 3));
+        }
+
+        const float left = worked.Remaining(selectedSpotX, selectedSpotY, selectedDepth);
+        DigResult r = digger.Dig(prospecting.GetGrid(), site, worked,
+                                 selectedSpotX, selectedSpotY, selectedDepth,
+                                 targetResource, activeMachine, machineCount,
+                                 pace, powerCap, externalMultiplier * aiEfficiency,
+                                 dtLeft, options);
+
+        // The share of the interval this spot actually took.
+        float used = 1.0f;
+        if (r.depletionFraction > left && r.depletionFraction > 0.0f)
+        {
+            used = left / r.depletionFraction;
+            for (auto& [type, mass] : r.yield) mass *= used;
+            r.totalMass *= used;
+            r.targetMass *= used;
+            r.depletionFraction = left;
+            r.spotExhausted = true;
+        }
+
+        worked.Take(selectedSpotX, selectedSpotY, selectedDepth, r.depletionFraction);
+
+        // Tell prospecting what was dug. A dug layer is observed directly, so
+        // the spot stops being a guess -- and it reads differently from a
+        // surveyed one, because it also says how much has been taken out.
+        if (r.depletionFraction > 0.0f)
+        {
+            prospecting.GetGrid().RecordExcavation(selectedSpotX, selectedSpotY,
+                                                   selectedDepth, r.depletionFraction);
+        }
+
+        for (const auto& [type, mass] : r.yield) total.yield[type] += mass;
+        total.totalMass += r.totalMass;
+        total.targetMass += r.targetMass;
+        total.depletionFraction += r.depletionFraction;
+        total.powerDraw = r.powerDraw;
+        total.availability = r.availability;
+        total.throttledByPower = r.throttledByPower;
+        total.effectivePace = r.effectivePace;
+        total.spotExhausted = r.spotExhausted;
+
+        dtLeft -= dtLeft * used;
+        if (used >= 1.0f || dtLeft <= 0.0f) break;
     }
-
-    // Automation costs efficiency against a player making the same calls.
-    float aiEfficiency = AutoPilot::EfficiencyFor(
-        aiLevel == AiLevel::OFF ? AiLevel::OFF
-                                : std::min(aiLevel, MaxAiLevel()));
-
-    lastResult = digger.Dig(prospecting.GetGrid(), site, worked,
-                            selectedSpotX, selectedSpotY, selectedDepth,
-                            targetResource, activeMachine, machineCount,
-                            pace, powerCap, externalMultiplier * aiEfficiency,
-                            deltaTime);
-
-    worked.Take(selectedSpotX, selectedSpotY, selectedDepth,
-                lastResult.depletionFraction);
-
-    // Tell prospecting what was dug. A dug layer is observed directly, so the
-    // spot stops being a guess -- and it reads differently from a surveyed one,
-    // because it also says how much has been taken out.
-    if (lastResult.depletionFraction > 0.0f)
-    {
-        prospecting.GetGrid().RecordExcavation(selectedSpotX, selectedSpotY,
-                                               selectedDepth,
-                                               lastResult.depletionFraction);
-    }
+    lastResult = total;
 
     // The reported rate. Mass is a quantity over dtSeconds, so the division
     // is exact -- and it is done HERE, next to the dig that produced it,
@@ -387,6 +448,8 @@ void ExcavationSystem::MoveToNextSpot(const ProspectingSystem& prospecting)
     int bestX = -1;
     int bestY = -1;
 
+    const float cellMean = site.GetCellMeanYield(grid, selectedDepth, targetResource);
+
     for (int y = 0; y < grid.GetGridSize(); y++)
     {
         for (int x = 0; x < grid.GetGridSize(); x++)
@@ -396,7 +459,7 @@ void ExcavationSystem::MoveToNextSpot(const ProspectingSystem& prospecting)
 
             SpotEstimate estimate = estimator.Estimate(grid, prospecting.GetTray(),
                                                        site, x, y, selectedDepth,
-                                                       targetResource);
+                                                       targetResource, cellMean);
             float score = estimate.shown * worked.Remaining(x, y, selectedDepth);
             if (score > bestScore)
             {
@@ -453,6 +516,17 @@ const char* ExcavationSystem::CheckPlan(const PitPlan& candidate) const
 bool ExcavationSystem::SetPlan(const PitPlan& candidate)
 {
     if (CheckPlan(candidate)) return false;
+
+    // Between pits the automation owns the pace dial -- SyncToGround sets it
+    // every tick, BASIC to a cautious 0.6 of the ceiling -- so what the dial
+    // reads when a pit is first planned is the automation's choice, not the
+    // player's. The pit is the player's: it starts flat out, on whatever
+    // machine AUTO puts on each bench, and the dial is theirs from here
+    // (re-planning keeps whatever they set). Carrying BASIC's pace in made
+    // every pit 40% slower than its plan without the player having chosen it.
+    const bool fresh = cutState == CutState::NONE || cutState == CutState::DONE;
+    if (fresh && aiLevel != AiLevel::OFF) pace = DigEngine::FullPace();
+
     plan = candidate;
     cutBench = 0;
     cutState = CutState::PLANNED;

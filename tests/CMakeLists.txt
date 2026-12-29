@@ -89,6 +89,7 @@ add_executable(colony_tests
     test_dig_site.cpp
     test_dig_rate.cpp
     test_pit_plan.cpp
+    test_pit_balance.cpp
     test_update_ownership.cpp
     test_rock_texture.cpp
     test_plate_light.cpp

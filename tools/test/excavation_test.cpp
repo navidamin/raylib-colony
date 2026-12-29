@@ -477,19 +477,25 @@ static void TestSpotsDeplete()
 
     Check(Near(worked.Remaining(4, 4, DepthLayer::SURFACE), 1.0f), "a fresh spot is untouched");
 
+    // The rate a tier-0 unit actually digs at on unsurveyed ground: the scoop
+    // at its ceiling, under module efficiency 0.75 and survey 0.35. A spot
+    // there should last on the order of a game day (TICKS_PER_DAY is 20) --
+    // calibrated against this stack, not against "full pace", which no unit
+    // reaches. See EXC_DEPLETION_PER_MASS.
+    const float tier0Stack = 0.75f * 0.35f;
     int ticks = 0;
     while (!worked.IsExhausted(4, 4, DepthLayer::SURFACE) && ticks < 100000)
     {
         DigResult r = engine.Dig(grid, site, worked, 4, 4, DepthLayer::SURFACE,
-                                 ResourceType::C, MachineId::BUCKET_WHEEL, 1,
-                                 1.8f, 0.0f, 1.0f, 1.0f);
+                                 ResourceType::C, MachineId::SCOOP, 1,
+                                 0.7f, 0.0f, tier0Stack, 1.0f);
         worked.Take(4, 4, DepthLayer::SURFACE, r.depletionFraction);
         ticks++;
     }
 
     Check(worked.IsExhausted(4, 4, DepthLayer::SURFACE), "a worked spot runs out");
-    Check(ticks > 20 && ticks < 200, "a spot lasts a sensible number of ticks");
-    printf("        (spot exhausted after %d ticks at full pace)\n", ticks);
+    Check(ticks >= 8 && ticks <= 40, "a spot lasts about a game day at tier 0");
+    printf("        (spot exhausted after %d ticks at the tier-0 rate)\n", ticks);
 
     DigResult after = engine.Dig(grid, site, worked, 4, 4, DepthLayer::SURFACE,
                                  ResourceType::C, MachineId::BUCKET_WHEEL, 1,

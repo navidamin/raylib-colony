@@ -75,9 +75,12 @@ constexpr float EXC_CERTAIN_CONFIDENCE = 0.95f;
 constexpr int EXC_MAX_DEPTH_PER_TIER[] = { 1, 2, 3, 4 };
 
 // ---------------------------------------------------------------------------
-// Machines (Phase 3) -- count only, for now
+// The fleet
 // ---------------------------------------------------------------------------
-// Machines all work the same spot; more machines means faster, same place.
+// How many machines the module runs at each tier. They all work the same spot;
+// more machines means faster, same place. This is the only count -- the unit
+// used to keep its own list of excavators, which wore out and was never
+// repaired (graveyard: excavation-fleet-counter.md).
 constexpr int EXC_MACHINE_COUNT_PER_TIER[] = { 1, 2, 4, 8 };
 
 // ---------------------------------------------------------------------------
@@ -115,20 +118,46 @@ constexpr int EXC_MACHINE_TABLE_SIZE =
 // ---------------------------------------------------------------------------
 // Digging
 // ---------------------------------------------------------------------------
-// Mass moved per tick by one machine at pace 1.0, before every other modifier.
-// Calibrated against dumped data: a spot layer holds roughly 800-4,500 units at
-// cell (5,5) and up to ~44,000 in rich cells (colony_inspect), and a spot
-// should last on the order of a game day at tier 0.
+// Mass moved per second by one machine at pace 1.0, before every other
+// modifier: 240 t a game day. Nothing digs at that. What a tier-0 unit on
+// unsurveyed ground actually moves is the product of everything stacked on it
+// in ProcessExtraction and here -- module efficiency 0.75, survey 0.35, the
+// scoop's pace ceiling 0.7, its time in the shop 0.975 -- about 43 t a day.
+// colony_pit_timing prints that product, factor by factor, per tier.
 constexpr float EXC_BASE_DIG_MASS = 12.0f;
 
-// Fraction of a spot's total content removed per unit of mass taken. Spot
-// content varies by orders of magnitude between cells, so depletion is tracked
-// as a fraction of that spot rather than an absolute.
+// Fraction of a spot-layer removed per tonne taken: a spot-layer holds 25 t.
+// Spot content varies by orders of magnitude between cells, so depletion is
+// tracked as a fraction of that spot rather than an absolute.
 //
-// Tuned so one spot lasts on the order of two to three game days at full pace
-// (TICKS_PER_DAY is 20), which is long enough to feel like working a face and
-// short enough that the worked-out area visibly spreads across the lattice.
-constexpr float EXC_DEPLETION_PER_MASS = 0.001f;
+// Set from the PIT, not from the face. A first pit is about 4 x 4 spots, one
+// bench, at tier 0: at 43 t a day that is nine game days -- three minutes at
+// x1 -- and half that once the ground is half surveyed. A tier-3 fleet moves
+// some thirty times as much and is meant to cut a pit thirty times the size
+// in about the same time, so every tier's pit lands in minutes, not hours.
+//
+// It was 0.001 (1,000 t a layer), tuned for "two to three game days at full
+// pace" on the old 8 x 8 lattice. Two things broke that: the lattice went to
+// 32 x 32, so the same ground holds sixteen times the spots, and full pace is
+// a number no unit reaches. Measured through the real unit, a first pit took
+// 598 game days -- over three hours at x1.
+constexpr float EXC_DEPLETION_PER_MASS = 0.04f;
+
+// Wear is time in the shop. A machine wears at its table rate times its pace,
+// per second of work, and at 1.0 it is serviced for EXC_SERVICE_SECONDS before
+// it digs again -- so its availability is 1 / (1 + wear rate x service time).
+// The bucket wheel flat out is in the shop 14% of the day, the auger 2.5%.
+//
+// It replaces a per-machine wear counter that nothing ever repaired: a tier-3
+// fleet of eight was down to the one machine the floor allowed within two game
+// weeks, and the console never said so. See the graveyard's
+// excavation-fleet-counter.md.
+constexpr float EXC_WEAR_PER_PACE_S = 0.001f;
+constexpr float EXC_SERVICE_SECONDS = 60.0f;   // three game days
+
+// Most spots one dig call may move through when each empties with time to
+// spare. Bounds the work in a stalled frame; at a frame's dt it is one.
+constexpr int EXC_MAX_SPOTS_PER_DIG = 64;
 
 // A nearly-empty spot yields less, but never nothing -- without this floor the
 // taper is asymptotic and a spot never actually runs out.

@@ -49,14 +49,14 @@ float AutoPilot::ScoreSpot(const ProspectingGrid& grid, const SampleTray& tray,
                            const SiteView& site, const EstimateEngine& estimator,
                            const DigSite& worked,
                            AiLevel level, int x, int y, DepthLayer depth,
-                           ResourceType target) const
+                           ResourceType target, float cellMean) const
 {
     if (!site.IsInReach(x, y)) return -1.0f;
 
     float left = worked.Remaining(x, y, depth);
     if (left <= 0.0f) return -1.0f;
 
-    SpotEstimate estimate = estimator.Estimate(grid, tray, site, x, y, depth, target);
+    SpotEstimate estimate = estimator.Estimate(grid, tray, site, x, y, depth, target, cellMean);
 
     float value = 0.0f;
     if (level == AiLevel::BASIC)
@@ -147,13 +147,14 @@ AutoDecision AutoPilot::Decide(const ProspectingGrid& grid, const SampleTray& tr
     {
         DepthLayer depth = static_cast<DepthLayer>(d);
         if (!site.CanWorkDepth(depth)) break;
+        const float cellMean = site.GetCellMeanYield(grid, depth, target);
 
         for (int y = 0; y < gridSize; y++)
         {
             for (int x = 0; x < gridSize; x++)
             {
                 float score = ScoreSpot(grid, tray, site, estimator, worked,
-                                        capped, x, y, depth, target);
+                                        capped, x, y, depth, target, cellMean);
                 if (score > bestScore)
                 {
                     bestScore = score;
@@ -185,7 +186,7 @@ AutoDecision AutoPilot::Decide(const ProspectingGrid& grid, const SampleTray& tr
         float left = worked.Remaining(currentX, currentY, currentDepth);
         float currentScore = ScoreSpot(grid, tray, site, estimator, worked,
                                        capped, currentX, currentY, currentDepth,
-                                       target);
+                                       target, site.GetCellMeanYield(grid, currentDepth, target));
         if (left > EXC_AI_ABANDON_BELOW && currentScore > 0.0f)
         {
             decision.spotX = currentX;
@@ -222,6 +223,7 @@ AutoDecision AutoPilot::Decide(const ProspectingGrid& grid, const SampleTray& tr
         // currently available. Not the widest range in the cell -- the widest
         // range that could actually beat what is being worked.
         float bestUpside = 0.0f;
+        const float cellMean = site.GetCellMeanYield(grid, decision.depth, target);
         for (int y = 0; y < gridSize; y++)
         {
             for (int x = 0; x < gridSize; x++)
@@ -230,7 +232,7 @@ AutoDecision AutoPilot::Decide(const ProspectingGrid& grid, const SampleTray& tr
                 if (worked.Remaining(x, y, decision.depth) <= 0.0f) continue;
 
                 SpotEstimate e = estimator.Estimate(grid, tray, site, x, y,
-                                                    decision.depth, target);
+                                                    decision.depth, target, cellMean);
                 if (e.isCertain) continue;
 
                 float upside = e.high - e.shown;

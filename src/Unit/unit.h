@@ -105,16 +105,6 @@ public:
     bool DeactivateModule(int moduleIndex);
     const std::set<int>& GetActiveModuleIndices() const { return activeModuleIndices; }
 
-    // Excavation system
-    struct Excavator {
-        int id;
-        Vector2 gridPos;
-        std::string method;    // "scoop", "bucket_wheel", "percussive", "drone"
-        float depth = 0.0f;    // Current excavation depth (cm)
-        float rate = 30.0f;    // kg/hr
-        float wear = 0.0f;    // 0-1, accumulated wear
-    };
-
     // Prospecting system
     ProspectingSystem* GetProspectingSystem() { return prospectingSystem.get(); }
     const ProspectingSystem* GetProspectingSystem() const { return prospectingSystem.get(); }
@@ -203,7 +193,6 @@ private:
     std::unique_ptr<ExcavationSystem> excavationSystem;
 
     // Excavation data
-    std::vector<Excavator> excavators;
     float totalRegolithExtracted = 0.0f;
 
     // Beneficiation data

@@ -33,6 +33,10 @@ public:
     // Is this machine available at this tier? Tier alone -- see the .cpp.
     static bool IsMachineAvailable(MachineId id, int tier);
 
+    // A pace every machine clamps to its own ceiling: "flat out", whichever
+    // machine is on. The highest ceiling in the table.
+    static float FullPace();
+
     // Deepest layer this machine can work.
     static bool CanMachineWorkDepth(MachineId id, DepthLayer depth);
 
@@ -48,7 +52,14 @@ public:
                   ResourceType target,
                   MachineId machineId, int machineCount,
                   float pace, float powerCap,
-                  float externalMultiplier, float deltaTime) const;
+                  float externalMultiplier, float deltaTime,
+                  const DigOptions& options = DigOptions()) const;
+
+    // Share of the time a machine is digging rather than in the shop, at a
+    // pace. It wears at its table rate times the pace; worn through, it is
+    // serviced for EXC_SERVICE_SECONDS. A fast machine therefore spends more
+    // of the day being fixed -- that is what its Wear stat costs.
+    static float Availability(MachineId id, float pace, float extraWearPerSec = 0.0f);
 
     // The composition a machine would actually pull up at a spot, before mass
     // is applied: the neighbour blend, then waste rejection. Exposed because

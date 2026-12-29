@@ -124,6 +124,19 @@ struct DigSite
 // One tick of digging
 // ---------------------------------------------------------------------------
 
+// How a dig is run, beyond the machine and the dials.
+struct DigOptions
+{
+    // A pit's bench is cut whole: the machine takes the rock, not the best of
+    // it, so a spot does not slow down as it empties. Between pits the
+    // automation scrapes a face, and the last of a face comes up slower.
+    bool wholeFace = false;
+
+    // Wear on top of the machine's own, per second -- a directive that drives
+    // the fleet harder than its table rate.
+    float extraWearPerSec = 0.0f;
+};
+
 // What a tick of work produced. `yield` IS the composition handed onward --
 // how dirty the dig was needs no separate field, because a dirtier dig simply
 // carries more of everything that is not the target.
@@ -134,7 +147,10 @@ struct DigResult
     float totalMass = 0.0f;     // everything loaded, target and waste alike
     float targetMass = 0.0f;    // just the resource being aimed at
     float powerDraw = 0.0f;
-    float wearDelta = 0.0f;
+
+    // Share of the fleet's time out of the shop at this pace, 0..1. Already
+    // folded into the masses; carried so the console can say what wear costs.
+    float availability = 1.0f;
 
     // The interval those masses were dug over, in SECONDS. The masses are
     // QUANTITIES, not rates -- they scale with the tick length -- so nothing

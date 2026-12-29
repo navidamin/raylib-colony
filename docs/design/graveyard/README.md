@@ -61,6 +61,7 @@ Newest first. Empty until the first burial.
 
 | Part | Removed in | Replaced by |
 |------|-----------|-------------|
+| [The unit's excavator list, and its wear](excavation-fleet-counter.md) — one entry per machine, worn three ways and never repaired, so a tier-3 fleet dug at one machine's rate within days | Balance the dig rate | `EXC_MACHINE_COUNT_PER_TIER` via `ExcavationSystem::MachineCount()`; wear as time in the shop (`DigEngine::Availability`) |
 | [The excavation panel and its shaft dock](excavation-shaft-panel.md) — spot-and-depth plates, the timbered shaft, the diamond rotary rig, and MANUAL digging a clicked spot | Excavation console: a pit in the block | `exc_dash.c`, `exc_column.c` over `pit_plan.cpp` — plan a pit, cut it bench by bench |
 | [The console's three panes](console-three-panes.md) — tool rack, block and drill bar side by side, bracketed, letterboxed | A3 console layout | the dock, the stage and the DRILL \| MAP column (`dash_stage.c`, `dash_column.c`) |
 | [TOOL STATS](console-tool-stats.md) — power, time and crew per survey tool, from a placeholder table | A3 console layout | nothing — no tool has real costs yet |

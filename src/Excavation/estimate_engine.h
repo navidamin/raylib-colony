@@ -44,6 +44,15 @@ public:
                           int x, int y, DepthLayer depth,
                           ResourceType target) const;
 
+    // The same, with the cell's mean yield for this depth and target already
+    // in hand. The mean is a whole-lattice average, so a caller estimating
+    // every spot must compute it ONCE and pass it: recomputing it per spot made
+    // the automation's scan O(N^4) -- 23 ms a frame at tier 3.
+    SpotEstimate Estimate(const ProspectingGrid& grid, const SampleTray& tray,
+                          const SiteView& site,
+                          int x, int y, DepthLayer depth,
+                          ResourceType target, float cellMean) const;
+
     // Estimate built from a confidence and a cell average supplied by the
     // caller. Used by tests and by the AI, which needs to ask "what would this
     // read at confidence X".

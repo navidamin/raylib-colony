@@ -87,8 +87,7 @@ genuinely different strengths rather than just bigger numbers. Details in
 
 | File | Relevant Code |
 |------|--------------|
-| `src/Unit/unit.h` | `Excavator` struct (105-113), excavator getters/setters (120-124) |
-| `src/Unit/unit.cpp` | Excavator init (439-447), EXCAVATION module def (467-490), tier descriptions (831-840), tier excavator spawning (878-900), energy cost (1108-1118), `ProcessExtraction()` Stage 1 (1299-1331), wear accumulation (141-143) |
+| `src/Unit/unit.cpp` | EXCAVATION module def, tier descriptions, energy cost (reads `ExcavationSystem::MachineCount()`), `ProcessExtraction()` Stage 1: the unit's multipliers into `ExcavationSystem::Dig` |
 | `src/Excavation/pit_plan.{h,cpp}` | **The pit**: footprint, benches, cut order, the ore cutoff, the plan's summary |
 | `src/Excavation/excavation_system.{h,cpp}` | The facade: the cut's state machine, the machine, the target, the automation |
 | `src/ui/exc_dash.c`, `src/ui/exc_column.c` | **The console** (c2d, 1536×796 design space): the block, the gestures, DIG \| PLAN |
@@ -103,17 +102,17 @@ genuinely different strengths rather than just bigger numbers. Details in
 
 ### Current State (what already exists)
 
-The excavation module is implemented as a **data model only** (ROADMAP Phase E). What
-exists today:
+The multiply-chain this directory set out to replace is gone. What digs today
+is `src/Excavation/`: the pit (`pit_plan`), the dig law (`dig_engine`), the
+estimate and the automation, behind `ExcavationSystem`. `ProcessExtraction()`
+still folds the unit's own modifiers (module efficiency, tier, operations,
+directives, survey) into one multiplier and hands it to `ExcavationSystem::Dig`.
 
-- `Excavator { id, gridPos, method, depth, rate, wear }` — a flat struct, one per machine
-- Tier gates excavator count (T0=1, T1=2, T2=4, T3=8) and `method` string
-  (`scoop` → `bucket_wheel` → `percussive` → `drone`)
-- Depth maps to a `DepthLayer` (SURFACE / SHALLOW / MID / DEEP) via the *first* excavator only
-- Output = `baseRate × efficiency × tierMult × abundance × opsMod × directiveMod × scanMult × activeExcavatorCount`
-- Wear accrues linearly; `wear >= 1.0` removes the excavator from the active count
-
-Everything in this design directory is about replacing that multiply-chain with mechanics.
+- The fleet is `EXC_MACHINE_COUNT_PER_TIER` (1/2/4/8). The unit's own excavator
+  list and its unrepaired wear are in the graveyard
+  (`excavation-fleet-counter.md`).
+- Wear is time in the shop: `DigEngine::Availability`.
+- How long a pit takes, and why, is in [pit-console.md](pit-console.md#balance).
 
 ### Prototypes
 

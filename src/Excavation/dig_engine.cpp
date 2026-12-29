@@ -87,13 +87,32 @@ std::map<ResourceType, float> DigEngine::BlendedComposition(const ProspectingGri
     return blended;
 }
 
+float DigEngine::FullPace()
+{
+    float full = 0.0f;
+    for (int i = 0; i < EXC_MACHINE_TABLE_SIZE; i++)
+    {
+        full = std::max(full, EXC_MACHINES[i].paceCeiling);
+    }
+    return full;
+}
+
+float DigEngine::Availability(MachineId id, float pace, float extraWearPerSec)
+{
+    const Machine& machine = GetMachine(id);
+    const float wearPerSec = machine.wearRate * std::max(0.0f, pace) * EXC_WEAR_PER_PACE_S +
+                             std::max(0.0f, extraWearPerSec);
+    return 1.0f / (1.0f + wearPerSec * EXC_SERVICE_SECONDS);
+}
+
 DigResult DigEngine::Dig(const ProspectingGrid& grid, const SiteView& site,
                          const DigSite& worked,
                          int x, int y, DepthLayer depth,
                          ResourceType target,
                          MachineId machineId, int machineCount,
                          float pace, float powerCap,
-                         float externalMultiplier, float deltaTime) const
+                         float externalMultiplier, float deltaTime,
+                         const DigOptions& options) const
 {
     DigResult result;
 
@@ -148,18 +167,26 @@ DigResult DigEngine::Dig(const ProspectingGrid& grid, const SiteView& site,
     // --- How much ground gets moved ---
     float hardness = EXC_DEPTH_HARDNESS[std::clamp(static_cast<int>(depth), 0, 3)];
 
+    // Wear is time in the shop: the fleet digs for its availability share of
+    // the interval and is being serviced for the rest.
+    result.availability = Availability(machineId, effectivePace, options.extraWearPerSec);
+
     float movedMass = EXC_BASE_DIG_MASS
                     * effectivePace
                     * hardness
                     * machineCount
                     * externalMultiplier
+                    * result.availability
                     * deltaTime;
 
-    // A nearly-empty spot gives up less, but the taper is floored: without a
+    // A nearly-empty face gives up less, but the taper is floored: without a
     // floor, depletion approaches zero as the spot empties and it never
-    // actually runs out.
-    float taper = std::max(EXC_MIN_TAPER, std::min(1.0f, left * 4.0f));
-    movedMass *= taper;
+    // actually runs out. A pit's bench is cut whole, so it has no taper.
+    if (!options.wholeFace)
+    {
+        float taper = std::max(EXC_MIN_TAPER, std::min(1.0f, left * 4.0f));
+        movedMass *= taper;
+    }
     if (movedMass <= 0.0f) return result;
 
     // --- What is in it ---
@@ -188,10 +215,6 @@ DigResult DigEngine::Dig(const ProspectingGrid& grid, const SiteView& site,
         result.totalMass += mass;
         if (type == target) result.targetMass += mass;
     }
-
-    // --- Wear and depletion ---
-    result.wearDelta = machine.wearRate * effectivePace * machineCount *
-                       deltaTime * 0.001f;
 
     // Depletion tracks everything disturbed, including waste left in place --
     // the ground is dug over either way. The caller applies it.

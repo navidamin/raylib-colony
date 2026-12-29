@@ -285,6 +285,12 @@ the first one that changes the balance. It should land alone.
 
 ### Phase 5 — the old excavator counter dies
 
+> **Done** in *Balance the dig rate*. The list went to the graveyard
+> (`excavation-fleet-counter.md`), the count is `ExcavationSystem::MachineCount()`,
+> and wear became availability rather than a counter. The duplication noted
+> below is smaller now: both upgrade copies lost their spawn blocks, but the
+> rest of `DebugUpgradeModuleTier` still mirrors `UpgradeModuleTier`.
+
 `Unit::Excavator`, `std::vector<Excavator> excavators`, and the three spawn
 sites (`unit.cpp:452-460`, `858-885`, `1027-1054`) go to the graveyard. Machine
 count moves to `EXC_MACHINE_COUNT_PER_TIER` on the excavation system, which is
@@ -302,6 +308,8 @@ Note the duplication to remove with it: `DebugUpgradeModuleTier`
   (748 lines, 17 checks, **not run by ctest**) into `tests/` so CI actually
   runs them. This is the biggest quality gap the survey found.
 - Balance pass against dumped data, per `implementation-plan.md` phase 7.
+  *Pit time is done* (`pit-console.md` § Balance, `colony_pit_timing`). The
+  economy downstream of the dig is not.
 
 ---
 

@@ -33,10 +33,9 @@ in the header covered their module tabs.
 
 ## Why time acceleration and instant survey exist
 
-A face takes game days to work out, and a survey needs about a day to repay
-what it cost. At 1× neither is visible inside a play session, so the module's
-central claim cannot be judged. At ×20 a spot drains in seconds and the pit
-visibly advances across the lattice.
+A first pit takes about ten game days, three minutes at 1×, and a survey
+needs about a day to repay what it cost. At ×20 a pit is cut in seconds, so
+you can plan, cut and compare several in one sitting.
 
 **SURVEY** is there so you can A/B the same ground. Note what a spot reads
 blind, hit it, and watch the same spot read differently — that difference is

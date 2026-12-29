@@ -101,6 +101,9 @@ public:
     // Only the preview tool sets it.
     int previewHoverLayer = -1;
 
+    // How many machines this tier runs: EXC_MACHINE_COUNT_PER_TIER.
+    int MachineCount() const;
+
     // Machines available to this tier, in table order.
     bool IsMachineAvailable(MachineId id) const;
     const Machine& GetActiveMachine() const;
@@ -207,6 +210,10 @@ public:
     AutoDecision lastDecision;
     float pace = 1.0f;            // the player's first dial
     float powerCap = 0.0f;        // second dial; 0 = uncapped
+
+    // Wear on top of the machines' own, per second of work. The unit sets it
+    // from its directive (EMERGENCY_HARVEST drives the fleet into the shop).
+    float extraWearPerSec = 0.0f;
 
 private:
     int tier;

@@ -344,6 +344,32 @@ if(NOT "${PLATFORM}" STREQUAL "Web")
 endif()
 
 # ---------------------------------------------------------------------------
+# colony_pit_timing: how long a typical pit takes at each tier, through a real
+# Unit's Update() -- the ground per spot against every multiplier on the dig
+# rate. Prints a table. Not built for Web.
+# ---------------------------------------------------------------------------
+if(NOT "${PLATFORM}" STREQUAL "Web")
+    add_executable(colony_pit_timing)
+
+    target_sources(colony_pit_timing PRIVATE
+        "${CMAKE_SOURCE_DIR}/tools/sim/pit_timing.cpp"
+        ${COLONY_CORE_SOURCES}
+    )
+
+    set_target_properties(colony_pit_timing PROPERTIES
+        CXX_STANDARD 17
+        CXX_STANDARD_REQUIRED ON
+    )
+
+    target_include_directories(colony_pit_timing PRIVATE ${COLONY_INCLUDE_DIRS})
+    target_link_libraries(colony_pit_timing raylib tomlplusplus::tomlplusplus colony_c2d)
+
+    if(UNIX AND NOT APPLE)
+        target_link_libraries(colony_pit_timing m)
+    endif()
+endif()
+
+# ---------------------------------------------------------------------------
 # colony_sim: a playtest that runs in CI
 #
 # Runs the real excavation and prospecting engines for a fixed number of game

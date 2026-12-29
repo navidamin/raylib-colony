@@ -29,6 +29,7 @@
 #include "resource_manager.h"
 #include "prospecting_system.h"
 #include "excavation_system.h"
+#include "pit_plan.h"
 #include "excavation_constants.h"
 #include "survey_progress_engine.h"
 #include "game_constants.h"
@@ -155,6 +156,23 @@ static int RunSurvey(ProspectingSystem& system, int budgetTicks)
     return spent;
 }
 
+// Is any spot-layer this tier can reach and work still unworked?
+static bool GroundLeftInReach(const ExcavationSystem& excavation)
+{
+    const SiteView& site = excavation.GetSite();
+    const DigSite& worked = excavation.GetWorked();
+    for (int d = 0; d < DigSite::DEPTHS; d++)
+    {
+        const DepthLayer depth = static_cast<DepthLayer>(d);
+        if (!site.CanWorkDepth(depth)) break;
+        for (int y = 0; y < DigSite::GRID; y++)
+            for (int x = 0; x < DigSite::GRID; x++)
+                if (site.IsInReach(x, y) && worked.Remaining(x, y, depth) > EXC_AI_ABANDON_BELOW)
+                    return true;
+    }
+    return false;
+}
+
 static RunResult RunSession(Player player, int tier)
 {
     RunResult result;
@@ -220,19 +238,51 @@ static RunResult RunSession(Player player, int tier)
         // The hands-on player decides for themselves: true best spot, the
         // machine that suits it, full pace. This is the ceiling every level of
         // automation is measured against.
-        if (player == Player::HANDS_ON)
+        //
+        // With the automation off the machine digs only what the player
+        // plans, so this player digs the way the console lets a person dig:
+        // a pit on the best ground there is, cut with the machine that suits
+        // it, at full pace -- and, once it is finished, the next one. It used
+        // to pick spots by hand, which MANUAL no longer digs, and every tick
+        // read as a stall.
+        if (player == Player::HANDS_ON &&
+            excavation.GetCutState() != ExcavationSystem::CutState::CUTTING)
         {
-            // Move only when the face is spent -- the same way the automation
-            // works, and the same way a person would.
-            if (excavation.GetWorked().Remaining(excavation.selectedSpotX,
-                                                 excavation.selectedSpotY,
-                                                 excavation.selectedDepth) <= 0.02f)
-            {
-                excavation.SelectBestReachableSpot(prospecting);
-            }
+            excavation.SyncToGround(prospecting);
             excavation.autoMachine = true;
-            excavation.SelectAutoMachine(prospecting);
-            excavation.pace = excavation.GetActiveMachine().paceCeiling;
+            excavation.pace = 10.0f;   // every machine's ceiling clamps it
+            // A pit opens at the surface, whatever depth the last one ended at.
+            excavation.selectedDepth = DepthLayer::SURFACE;
+            excavation.SelectBestReachableSpot(prospecting);
+            const int cx = excavation.selectedSpotX;
+            const int cy = excavation.selectedSpotY;
+            bool planned = false;
+            // As big as the tier's fleet warrants -- a tier-3 fleet clears a
+            // 3 x 3 pit in a tick and a half, and a person would not stop to
+            // re-plan every other tick -- and slid, not shrunk, to clear the
+            // pits already dug: any placement that still covers the spot.
+            for (int n = 2 * tier + 3; n >= 1 && !planned && cx >= 0; n -= 2)
+            {
+                for (int oy = 0; oy < n && !planned; oy++)
+                {
+                    for (int ox = 0; ox < n && !planned; ox++)
+                    {
+                        PitPlan pit;
+                        pit.x0 = cx - ox;
+                        pit.y0 = cy - oy;
+                        pit.x1 = pit.x0 + n - 1;
+                        pit.y1 = pit.y0 + n - 1;
+                        // As deep as it may go: ground under a pit already
+                        // dug can never be planned again.
+                        for (int b = excavation.MaxBenches(); b >= 1 && !planned; b--)
+                        {
+                            pit.benches = b;
+                            planned = excavation.SetPlan(pit);
+                        }
+                    }
+                }
+            }
+            if (planned) excavation.StartCut();
         }
 
         DigResult dig = excavation.Dig(prospecting, machineCount, 1.0f, 1.0f);
@@ -244,7 +294,10 @@ static RunResult RunSession(Player player, int tier)
         int layer = static_cast<int>(excavation.selectedDepth);
         if (layer > result.deepestLayer) result.deepestLayer = layer;
 
-        if (dig.totalMass <= 0.0f)
+        // A tick that digs nothing is a stall only while there is ground left
+        // to dig. Run out of reach and the honest answer is "nothing here" --
+        // that is what upgrading the tier is for.
+        if (dig.totalMass <= 0.0f && GroundLeftInReach(excavation))
         {
             result.stalledTicks++;
             consecutiveIdle++;
@@ -347,8 +400,8 @@ int main()
     // stalls is the single worst outcome here.
     for (int i = 0; i < 5; i++)
     {
-        Check(t3[i].stalledTicks == 0, "no player ever stalls at tier 3");
-        Check(t0[i].stalledTicks == 0, "no player ever stalls at tier 0");
+        Check(t3[i].stalledTicks == 0, "no player stalls with ground left, tier 3");
+        Check(t0[i].stalledTicks == 0, "no player stalls with ground left, tier 0");
     }
 
     // The whole gamble rests on surveying being worth its cost. If this fails,

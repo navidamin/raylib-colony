@@ -155,16 +155,6 @@ void Unit::Update(float deltaTime) {
         prospectingSystem->GetSweep().UpdateCalibration(deltaTime);
     }
 
-    // Update excavator wear
-    for (auto& exc : excavators)
-    {
-        if (exc.rate > 0.0f)
-        {
-            exc.wear += deltaTime * 0.001f * exc.rate / 30.0f;
-            exc.wear = std::min(exc.wear, 1.0f);
-        }
-    }
-
     // Flush overflow buffer into sect storage
     for (auto& [type, buffered] : overflowBuffer)
     {
@@ -522,16 +512,6 @@ void Unit::ApplyPlaceholderModuleCosts() {
 
 void Unit::InitializeExtractionModules() {
     productionCosts = EXTRACTION_PRODUCTION_COSTS;
-
-    // Initialize first excavator (Tier 0: 1 excavator)
-    Excavator firstExcavator;
-    firstExcavator.id = 0;
-    firstExcavator.gridPos = WorldToGrid(parentSectPosition);
-    firstExcavator.method = "scoop";
-    firstExcavator.depth = 0.0f;
-    firstExcavator.rate = 30.0f;
-    firstExcavator.wear = 0.0f;
-    excavators.push_back(firstExcavator);
 
     // Module 0: PROSPECTING - surveys and identifies resources
     {
@@ -1081,38 +1061,9 @@ bool Unit::UpgradeModuleTier(int moduleIndex) {
         };
         module.description = tierDescs[module.tier];
 
-        // Fleet size comes from tier. This used to live in a second
-        // `else if (moduleType == "EXCAVATION")` further down the same
-        // if/else chain, which the branch above already matched -- so it was
-        // dead code and a tier upgrade never actually added a machine.
-        int targetCount = 1;
-        if (module.tier == 1) targetCount = 2;
-        else if (module.tier == 2) targetCount = 4;
-        else if (module.tier == 3) targetCount = 8;
-
-        while (static_cast<int>(excavators.size()) < targetCount)
-        {
-            Excavator exc;
-            exc.id = static_cast<int>(excavators.size());
-            exc.gridPos = WorldToGrid(parentSectPosition);
-            exc.method = module.tier >= 3 ? "drone" :
-                         module.tier >= 2 ? "percussive" :
-                         module.tier >= 1 ? "bucket_wheel" : "scoop";
-            exc.depth = 0.0f;
-            exc.rate = 30.0f * tierMults[std::min(module.tier, 3)];
-            exc.wear = 0.0f;
-            excavators.push_back(exc);
-        }
-
-        // Existing machines are re-fitted to the new tier too, otherwise the
-        // fleet is a mix of old and new and the tier means nothing.
-        for (auto& exc : excavators)
-        {
-            exc.method = module.tier >= 3 ? "drone" :
-                         module.tier >= 2 ? "percussive" :
-                         module.tier >= 1 ? "bucket_wheel" : "scoop";
-            exc.rate = 30.0f * tierMults[std::min(module.tier, 3)];
-        }
+        // Fleet size comes from tier: EXC_MACHINE_COUNT_PER_TIER, read by the
+        // excavation system. The unit used to keep its own list of machines
+        // here (graveyard: excavation-fleet-counter.md).
     }
     else if (module.moduleType == "BENEFICIATION")
     {
@@ -1255,38 +1206,9 @@ bool Unit::DebugUpgradeModuleTier(int moduleIndex)
         };
         module.description = tierDescs[module.tier];
 
-        // Fleet size comes from tier. This used to live in a second
-        // `else if (moduleType == "EXCAVATION")` further down the same
-        // if/else chain, which the branch above already matched -- so it was
-        // dead code and a tier upgrade never actually added a machine.
-        int targetCount = 1;
-        if (module.tier == 1) targetCount = 2;
-        else if (module.tier == 2) targetCount = 4;
-        else if (module.tier == 3) targetCount = 8;
-
-        while (static_cast<int>(excavators.size()) < targetCount)
-        {
-            Excavator exc;
-            exc.id = static_cast<int>(excavators.size());
-            exc.gridPos = WorldToGrid(parentSectPosition);
-            exc.method = module.tier >= 3 ? "drone" :
-                         module.tier >= 2 ? "percussive" :
-                         module.tier >= 1 ? "bucket_wheel" : "scoop";
-            exc.depth = 0.0f;
-            exc.rate = 30.0f * tierMults[std::min(module.tier, 3)];
-            exc.wear = 0.0f;
-            excavators.push_back(exc);
-        }
-
-        // Existing machines are re-fitted to the new tier too, otherwise the
-        // fleet is a mix of old and new and the tier means nothing.
-        for (auto& exc : excavators)
-        {
-            exc.method = module.tier >= 3 ? "drone" :
-                         module.tier >= 2 ? "percussive" :
-                         module.tier >= 1 ? "bucket_wheel" : "scoop";
-            exc.rate = 30.0f * tierMults[std::min(module.tier, 3)];
-        }
+        // Fleet size comes from tier: EXC_MACHINE_COUNT_PER_TIER, read by the
+        // excavation system. The unit used to keep its own list of machines
+        // here (graveyard: excavation-fleet-counter.md).
     }
     else if (module.moduleType == "BENEFICIATION")
     {
@@ -1388,14 +1310,10 @@ void Unit::ProcessModuleEffects(float deltaTime, ResourceManager& resourceManage
             }
             else if (mod.moduleType == "EXCAVATION")
             {
-                int activeExcavators = 0;
-                for (const auto& exc : excavators)
-                {
-                    if (exc.wear < 1.0f) activeExcavators++;
-                }
+                const int machines = excavationSystem ? excavationSystem->MachineCount() : 1;
                 static const float tierEnergyCost[] = {0.8f, 1.0f, 1.2f, 1.5f};
                 float excavationEnergy = tierEnergyCost[std::min(mod.tier, 3)] *
-                                          std::max(1, activeExcavators);
+                                          std::max(1, machines);
                 mod.consumptionRates[ResourceType::ENERGY] = excavationEnergy;
             }
             else if (mod.moduleType == "BENEFICIATION")
@@ -1515,6 +1433,7 @@ void Unit::ProcessExtraction(float deltaTime, ResourceManager& resourceManager) 
 
     // --- Apply Directive modifier ---
     float directiveModifier = 1.0f;
+    float extraWear = 0.0f;
     ResourceType prioritizedResource = ResourceType::Fe;
     if (activeDirective.type == DirectiveType::MAXIMIZE)
     {
@@ -1526,11 +1445,11 @@ void Unit::ProcessExtraction(float deltaTime, ResourceManager& resourceManager) 
     }
     else if (activeDirective.type == DirectiveType::EMERGENCY_HARVEST)
     {
-        directiveModifier = 1.5f;  // +50% output at wear cost
-        for (auto& exc : excavators)
-        {
-            exc.wear += deltaTime * 0.005f;
-        }
+        // +50% output at wear cost: the fleet wears 0.005 a second on top of
+        // its own rate, so it spends more of the day in the shop. Net, about
+        // +15-20% -- the wear eats most of the push.
+        directiveModifier = 1.5f;
+        extraWear = EMERGENCY_HARVEST_WEAR_PER_SEC;
     }
     else if (activeDirective.type == DirectiveType::EXPLORATION_MODE)
     {
@@ -1578,13 +1497,6 @@ void Unit::ProcessExtraction(float deltaTime, ResourceManager& resourceManager) 
     // folded into one multiplier handed to the engine.
     std::map<ResourceType, float> rawRegolith;
 
-    int activeExcavators = 0;
-    for (const auto& exc : excavators)
-    {
-        if (exc.wear < 1.0f) activeExcavators++;
-    }
-    activeExcavators = std::max(1, activeExcavators);
-
     // Both systems are constructed together for every Extraction unit
     // (see the constructor), so this is not a branch -- it is an assertion
     // that the unit is one. The flat per-cell skim that used to sit in the
@@ -1601,19 +1513,15 @@ void Unit::ProcessExtraction(float deltaTime, ResourceManager& resourceManager) 
         float externalMultiplier = efficiency * tierMultiplier * opsModifier *
                                    directiveModifier * scanMultiplier;
 
-        DigResult dig = excavationSystem->Dig(*prospectingSystem, activeExcavators,
+        excavationSystem->extraWearPerSec = extraWear;
+        DigResult dig = excavationSystem->Dig(*prospectingSystem,
+                                              excavationSystem->MachineCount(),
                                               externalMultiplier, deltaTime);
 
         for (const auto& [resourceType, amount] : dig.yield)
         {
             resourceManager.UpdateResourceDepletion(gridX, gridY, resourceType, amount);
             rawRegolith[resourceType] = amount;
-        }
-
-        // Wear now follows the work done rather than the clock.
-        for (auto& exc : excavators)
-        {
-            if (exc.wear < 1.0f) exc.wear += dig.wearDelta;
         }
     }
 

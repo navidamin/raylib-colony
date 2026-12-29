@@ -61,7 +61,7 @@ private:
                     const SiteView& site, const EstimateEngine& estimator,
                     const DigSite& worked,
                     AiLevel level, int x, int y, DepthLayer depth,
-                    ResourceType target) const;
+                    ResourceType target, float cellMean) const;
 
     // Best machine for this ground, given how well it is understood.
     MachineId ChooseMachine(AiLevel level, int tier, DepthLayer depth,
