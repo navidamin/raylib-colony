@@ -69,7 +69,7 @@ phase numbers (not the project's):
 |---|---|---|
 | 0 | Quick fixes (below) | ✅ done 2026-12-17 |
 | 1 | One surface for the whole Moon: tiles where every pixel depends only on place and scale; one height model (LOLA + Kaguya + synthetic below 237 m), one albedo, one sun | ✅ the game's default ground since 2026-12-18 |
-| 2 | Motion: every change a camera flight over that surface, detail streamed coarse to fine, no stalls; eased zoom, pinch, momentum | in progress: the dive streams, Esc flies back up, the globe flights land on built ground (2026-12-27) |
+| 2 | Motion: every change a camera flight over that surface, detail streamed coarse to fine, no stalls; eased zoom, pinch, momentum | in progress: the dive streams, Esc flies back up, the globe flights land on built ground (2026-12-27), a drag's release builds in pieces (2026-12-30); slice 5 left |
 | 3 | One UI system: shared tokens with the unit screens, motion, labels by zoom, a name for every place | alongside 1-2 |
 | 4 | Site selection as a map: layers on the ground, the verdict on the ground, compare sites, a founding moment | after 2 |
 | 5 | Colony and Sect views on the same surface; the domeforge Sect view merged | last |
@@ -180,8 +180,8 @@ phase numbers (not the project's):
 - Open: relief holes (a missing DTM) read as smooth rectangles -- the
   builder should record coverage so the surface synthesizes the missing
   band there; the relief tiles' JPEG blocks; the clasts, grit and mottle of
-  the game's regolith are not in the surface yet; a release still rebuilds
-  the window in one frame (a hitch; phase 2).
+  the game's regolith are not in the surface yet. (A release rebuilding the
+  window in one frame: fixed in phase 2, slice 4.)
 
 ### Phase 2: Motion (in progress)
 
@@ -259,6 +259,22 @@ one frame; (5) eased wheel zoom, pinch, momentum.
   while the dive the pointer rests over is building. A browser has one
   thread, so a piece is still a frame's work: moving it off the frame
   (a worker) is the remaining step if a playtest still feels it.
+- Done 2026-12-30, slice 4: a drag's release no longer builds the moved
+  window whole in one frame (in a browser about 770 ms; on llvmpipe 2.5 s).
+  It is built a piece a frame (25, each once its own relief tiles are in,
+  1.5 s at most), while the window drawn before and its skirt stay on
+  screen, laid where they lie in the new window's frame -- two windows'
+  projections map onto each other by a rectangle, so this is exact -- and
+  whole, it goes into the terrain cache and fades in over 0.2 s. Measured:
+  the frame after the swap is the frame before it to 0.5 of 255 (mean),
+  no shift; in a browser the longest piece was 53 ms. The first zoom out
+  at a rung (the wider window, 711 km at the district) streams the same
+  way over the rung's own window and its skirt. Left as it was: at the
+  release the ground still moves by the change of projection (the new
+  window's cosine): up to 4 px at the screen's edge for a 25 km drag north
+  at 33 degrees, more further from the equator. The walk drags at the
+  district and back (`district_drag_*`, `district_dragback_*`), and zooms
+  out (`district_out_00`, the first frame; `district_out`, streamed).
 
 ## Recent Completions (2026-09-24)
 

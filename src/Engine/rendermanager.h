@@ -211,8 +211,14 @@ private:
     void SurveyDrawPanBackdrop(const SiteSelectionController& ctl, int w, int h);
     // sx widens the picture east-west about the viewport's centre (a dive
     // easing into its destination's projection); 1 everywhere else.
+    // stream: a window rung's own draw, which may build its picture a
+    // piece a frame (GroundStream) instead of whole.
     void SurveyDrawGround(const SurveyCursor& cursor, const SurveyViewport& viewport,
-                          float zoomK, int w, int h, float sx = 1.0f);
+                          float zoomK, int w, int h, float sx = 1.0f, bool stream = false);
+    // The picture a window rung wants: its window, or the wider one a
+    // zoom out draws.
+    void GroundWanted(const SurveyCursor& cursor, float zoomK, LunarPoint* centre,
+                      float* texSpanKm) const;
     // The one surface's skirt: pieces of ground round a window rung's
     // picture, in the window's own projection, so a drag uncovers ground
     // and not the globe. Each is a quarter of the picture's side, at a
@@ -231,7 +237,7 @@ private:
     float skirtPieceKm = 0.0f;
     double skirtLastBuild = 0.0;
     void SurveyDrawSkirt(const SurveyCursor& cursor, const SurveyViewport& viewport,
-                         float coveredKm, int w, int h);
+                         float coveredKm, int w, int h, bool build = true);
     void ReleaseSkirt();
     // The globe's deep zoom: past the zoom where the mosaic only
     // magnifies, the one surface for the view the globe stopped on, laid
@@ -292,6 +298,40 @@ private:
     static bool StepSurfaceCanvas(SurfaceCanvas& c);   // one piece; false: it cannot build
     static void FreeSurfaceCanvas(SurfaceCanvas& c);
     static double SurfaceCanvasReliefKm(const SurfaceCanvas& c);  // the relief its pieces read
+    // Piece k's centre; returns its side in km.
+    static double SurfaceCanvasPiece(const SurfaceCanvas& c, int k, double* latDeg, double* lonDeg);
+    // A window rung's picture that is not built -- after a drag's release
+    // moved the window, or at the first zoom out to the wider one -- is
+    // built a piece a frame where the surface streams, while what was on
+    // screen stays: the window drawn before and the skirt round it, in
+    // their own frame, laid where they lie in the new one (two windows'
+    // projections map onto each other by a rectangle, so this is exact).
+    // Whole, it goes into the terrain cache and fades in over them.
+    struct GroundStream
+    {
+        SurfaceCanvas canvas;               // building, until adopted
+        double latDeg = 0.0, lonDeg = 0.0;  // the window it is for
+        float spanKm = 0.0f;
+        double startedAt = 0.0;
+        double readyAt = -1.0;              // adopted: fading in since
+        int frames = 0;                     // frames it was building
+        bool Active() const { return canvas.n > 0 || readyAt >= 0.0; }
+    };
+    GroundStream groundStream;
+    bool groundStreaming = false;           // this frame: building, the backdrop drawn
+    // The window last drawn on a window rung (by place, span and rung),
+    // and the skirt that lay round it when the window moved.
+    double groundLat = 0.0, groundLon = 0.0;
+    float groundSpanKm = 0.0f;
+    int groundLevel = -1;
+    std::vector<SkirtPiece> backdropSkirt;
+    double backdropSkirtLat = 0.0, backdropSkirtLon = 0.0;
+    float backdropSkirtKm = 0.0f;
+    bool GroundBackdropAvailable(const SurveyCursor& cursor) const;
+    void SurveyDrawGroundBackdrop(const SiteSelectionController& ctl, const SurveyCursor& cursor,
+                                  const SurveyViewport& viewport, int w, int h);
+    bool StreamGround(const LunarPoint& centre, float texSpanKm, int w);
+    void ReleaseGroundStream();
     // A dive (a flight into the cursor, rendermanager_survey.cpp): the
     // ground ahead of the camera, streamed coarse to fine -- one picture
     // an octave of the zoom, each the screen at that zoom where the camera

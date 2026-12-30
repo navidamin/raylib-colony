@@ -526,6 +526,7 @@ void RenderManager::DrawColonyView(Camera2D camera, Colony* colony, Planet* plan
                                    bool buildRoadMode, Sect* roadBuildStartSect) {
     // The ladder's skirt is the ladder's: off it, its pieces are memory.
     if (!skirtPieces.empty()) ReleaseSkirt();
+    if (groundStream.Active() || !backdropSkirt.empty()) ReleaseGroundStream();
     if (globeShown.target.id != 0 || globeBuilding.target.id != 0) ReleaseGlobeDetail();
     if (!dive.pictures.empty()) ReleaseDive();
     if (landing.canvas.n > 0 || landing.toneAt >= 0.0) ReleaseGlobeLanding();
@@ -816,6 +817,7 @@ void RenderManager::UnloadTerrainLevels()
         ReleaseTerrainEntry(e);
     }
     ReleaseSkirt();
+    ReleaseGroundStream();
     ReleaseGlobeDetail();
     ReleaseDive();
     ReleaseGlobeLanding();

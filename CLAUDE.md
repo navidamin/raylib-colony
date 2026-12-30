@@ -455,7 +455,14 @@ holds its window against the mosaic and fails if it is upside down (CI
 runs it: it was, for its first day); `terrain_probe --surface KM` writes
 one window to a PNG. Round a window rung's picture lies a skirt of pieces
 of the same surface in the window's projection (`SurveyDrawSkirt`,
-`scaleLatDeg`), so a drag uncovers ground, not the globe. The globe's
+`scaleLatDeg`), so a drag uncovers ground, not the globe. A drag's
+release (and the first zoom out, to the wider window) does not build the
+rung's new picture whole: it is built a piece a frame, each piece once its
+own relief tiles are in, while the window drawn before and its skirt stay
+on screen, laid exactly where they lie in the new window's frame (two
+windows' projections map by a rectangle, `FrameRectOnScreen`); whole, it
+goes into the terrain cache and fades in (`GroundStream`, `StreamGround`,
+`SurveyDrawGroundBackdrop`). The globe's
 deepest zoom shows it too: once the globe is still, pieces of the surface
 for the view are built a frame at a time and fade into the globe by
 lat/lon at the photograph's tone (`LunarGlobeDetail`, `UpdateGlobeDetail`,

@@ -131,7 +131,9 @@ static ViewNotes NotesForView(int level, bool hasColony)
                     {"OK",   "  picture an octave, from when the pointer"},
                     {"OK",   "  rests; Esc at the site flies back up"},
                     {"OK",   "  through them, and Esc here to the globe."},
-                    {"GAP",  "DRAG release rebuilds the window in one frame"},
+                    {"OK",   "DRAG: the release's window is built a piece a"},
+                    {"OK",   "  frame over the old one, and fades in."},
+                    {"GAP",  "The wheel steps; no pinch or momentum yet"},
                     {"GAP",  "  (phase 2, next)."},
                 }};
         if (GetDistrictStyle() == DistrictStyle::SUPERSAMPLED)
@@ -535,6 +537,33 @@ static bool StepAt(ViewTestContext& ctx, double lat, double lon, bool click, boo
     return true;
 }
 
+// A drag on a window rung, live: pressed at the middle of the screen,
+// moved (dx, dy) over 20 frames and held there a few, released, then the
+// frames the release's ground streams in over (`frames`). Shots at the
+// last held frame, the release's and the last.
+static void Drag(ViewTestContext& ctx, float dx, float dy, int frames, const char* tag)
+{
+    const Vector2 c0 = { VT_WIDTH * 0.5f, VT_HEIGHT * 0.5f };
+    for (int k = 0; k <= 24; k++)
+    {
+        const float t = std::min(k, 20) / 20.0f;
+        SurveyInput in = SurveyScript::Base(Vector2{ c0.x + dx * t, c0.y + dy * t });
+        in.held = true;
+        in.dt = 1.0f / 60.0f;
+        ctx.flow.BeginFrame(in, VT_WIDTH, VT_HEIGHT, ctx.game->GetColonies());
+        ctx.surveyFrame = true;
+        DrawFrame(ctx);
+    }
+    const std::string base = tag;
+    Shot(ctx, (base + "_held").c_str());
+    for (int k = 0; k < frames; k++)
+    {
+        Step(ctx, Vector2{ c0.x + dx, c0.y + dy }, false);
+        if (k == 0) Shot(ctx, (base + "_released").c_str());
+    }
+    Shot(ctx, (base + "_streamed").c_str());
+}
+
 // Esc, live: the flight back up the game flies.
 static void StepEscape(ViewTestContext& ctx)
 {
@@ -598,9 +627,19 @@ static bool ScriptedFounding(ViewTestContext& ctx, double lat, double lon, bool 
         Shot(ctx, "district");
         // One notch out and back: the wider window, which a zoom-out
         // draws -- on the relief's half-resolution level (relief.cpp).
+        // Its picture streams in, a piece a frame, over the rung's own
+        // window: the first frame and the last.
         StepAt(ctx, target.latDeg, target.lonDeg, false, true, -1.0f);
+        Shot(ctx, "district_out_00");
+        for (int k = 0; k < 40; k++) StepAt(ctx, target.latDeg, target.lonDeg, false);
         Shot(ctx, "district_out");
         StepAt(ctx, target.latDeg, target.lonDeg, false, true, 1.0f);
+        StepAt(ctx, target.latDeg, target.lonDeg, false);
+        // A drag: the release moves the window, whose picture streams in
+        // over the one it left and the skirt round that; and back, where
+        // the window is built already.
+        Drag(ctx, 360.0f, 120.0f, 40, "district_drag");
+        Drag(ctx, -360.0f, -120.0f, 40, "district_dragback");
         StepAt(ctx, target.latDeg, target.lonDeg, false);
     }
     StepAt(ctx, target.latDeg, target.lonDeg, true, false); // descend: a live dive

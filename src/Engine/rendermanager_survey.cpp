@@ -402,6 +402,20 @@ const char* CoordText(double lat, double lon)
                       std::fabs(lon), (lon >= 0.0) ? 'E' : 'W');
 }
 
+const double DIVE_FADE_S = 0.15;        // a picture that arrives late fades in
+// The flights' pictures are built in 5 x 5 pieces: the work is the same as
+// 3 x 3 (each piece reads its relief over half as much again round it),
+// but a frame carries a third of it -- a 3 x 3 district piece took 70 ms
+// of CPU natively and up to 145 ms in a browser, a slow frame at a time
+// through the flight (2026-12-29).
+const int SURFACE_CANVAS_PIECES = 5;
+// A window rung's picture streamed in after a drag's release or the first
+// zoom out (GroundStream): it waits this long for its relief tiles (a drag
+// fetched them on its way), then builds on what there is; whole, it fades
+// in over the backdrop in this long.
+const double GROUND_STREAM_RELIEF_WAIT_S = 1.5;
+const double GROUND_STREAM_FADE_S = 0.2;
+
 } // namespace
 
 // ---------------------------------------------------------------------------
@@ -441,6 +455,7 @@ void RenderManager::SurveyDrawGlobeRung(const SiteSelectionController& ctl,
 {
     ClearBackground(SV_SPACE);
     if (dive.planned) ReleaseDive();
+    if (groundStream.Active() || !backdropSkirt.empty()) ReleaseGroundStream();
     // What a flight left (out to here, or a claim that did not land) goes;
     // a district being built for where the pointer rests stays.
     if (landing.serial >= 0 && (landing.canvas.n > 0 || landing.toneAt >= 0.0))
@@ -538,14 +553,18 @@ void RenderManager::SurveyDrawWindowRung(const SiteSelectionController& ctl,
         if (SurfaceGroundInUse()) ReliefPrefetch(vLat, vLon, span * 1.5);
         else if (span >= RELIEF_MIN_SPAN_KM) ReliefPrefetch(vLat, vLon, span);
     }
+    SurveyDrawGroundBackdrop(ctl, *c, vp, w, h);
     {
-        // What SurveyDrawGround's picture covers, for the skirt round it.
-        double spanKm = c->windowSpanKm;
-        double zoomMin = SurveyZoomMin(c->level);
-        if (ctl.ZoomK() < 1.0f - 1e-4f && zoomMin > 0.0 && zoomMin < 1.0) spanKm /= zoomMin;
-        SurveyDrawSkirt(*c, vp, WindowTextureSpanKm(spanKm), w, h);
+        // What SurveyDrawGround's picture covers, for the skirt round it:
+        // while it streams in, only the rung's own window is there (if
+        // that), and the skirt draws what it has but builds nothing.
+        LunarPoint centre;
+        float covered = 0.0f;
+        GroundWanted(*c, ctl.ZoomK(), &centre, &covered);
+        if (groundStreaming) covered = WindowTextureSpanKm(c->windowSpanKm);
+        SurveyDrawSkirt(*c, vp, covered, w, h, !groundStreaming);
     }
-    SurveyDrawGround(*c, vp, ctl.ZoomK(), w, h);
+    SurveyDrawGround(*c, vp, ctl.ZoomK(), w, h, 1.0f, true);
     PrepareDive(ctl, w, h);
     if (c->windowSpanKm >= 25.0) FeatureArcsInWindow(*c, vp, w, h, SurveyCursorRect(*c, vp));
     SurveyDrawWindowMarkers(*c, vp, colonies, current);
@@ -617,31 +636,64 @@ void RenderManager::SurveyDrawWindowRung(const SiteSelectionController& ctl,
 // span to cover the screen, drawn through the controller's viewport so
 // zoom and camera come for free. Zoomed out past the window, the picture
 // is the same cache's 1/zoomMin window.
-void RenderManager::SurveyDrawGround(const SurveyCursor& cursor, const SurveyViewport& vp,
-                                     float zoomK, int w, int h, float sx)
+void RenderManager::GroundWanted(const SurveyCursor& cursor, float zoomK, LunarPoint* centre,
+                                 float* texSpanKm) const
 {
-    (void)w; (void)h;
     double spanKm = cursor.windowSpanKm;
     if (zoomK < 1.0f - 1e-4f)
     {
         double zoomMin = SurveyZoomMin(cursor.level);
         if (zoomMin > 0.0 && zoomMin < 1.0) spanKm = cursor.windowSpanKm / zoomMin;
     }
-    float texSpan = WindowTextureSpanKm(spanKm);
+    *texSpanKm = WindowTextureSpanKm(spanKm);
+    centre->latDeg = cursor.windowLatDeg;
+    centre->lonDeg = cursor.windowLonDeg;
+}
+
+void RenderManager::SurveyDrawGround(const SurveyCursor& cursor, const SurveyViewport& vp,
+                                     float zoomK, int w, int h, float sx, bool stream)
+{
+    (void)h;
     LunarPoint centre;
-    centre.latDeg = cursor.windowLatDeg;
-    centre.lonDeg = cursor.windowLonDeg;
+    float texSpan = 0.0f;
+    GroundWanted(cursor, zoomK, &centre, &texSpan);
+    // Not built, and something on screen to build it under: a piece a
+    // frame (StreamGround) while SurveyDrawGroundBackdrop shows what was.
+    if (stream && groundStreaming && StreamGround(centre, texSpan, w)) return;
     EnsureTerrainAt(centre, texSpan);
     const Texture2D* tex = BoundTerrainWindow();
     if (!tex) return;
-    bool widePending = (spanKm != cursor.windowSpanKm) && BoundTerrainPending();
+    bool widePending = (texSpan != WindowTextureSpanKm(cursor.windowSpanKm)) && BoundTerrainPending();
+
+    // Just streamed in: it fades in over the backdrop, which then goes.
+    float alpha = 1.0f;
+    if (stream && groundStream.readyAt >= 0.0)
+    {
+        const bool same = std::fabs(groundStream.latDeg - centre.latDeg) < 1e-9
+            && std::fabs(std::remainder(groundStream.lonDeg - centre.lonDeg, 360.0)) < 1e-9
+            && groundStream.spanKm == texSpan;
+        const double t = (GetTime() - groundStream.readyAt) / GROUND_STREAM_FADE_S;
+        if (same && t < 1.0)
+        {
+            const double u = std::max(0.0, t);
+            alpha = (float)(u * u * (3.0 - 2.0 * u));
+        }
+        else ReleaseGroundStream();
+    }
+    if (stream)
+    {
+        groundLat = centre.latDeg;
+        groundLon = centre.lonDeg;
+        groundSpanKm = texSpan;
+        groundLevel = cursor.level;
+    }
 
     float pxPerKm = vp.height / (float)cursor.windowSpanKm;
     float side = texSpan * pxPerKm;
     Vector2 vc = { vp.x + vp.width * 0.5f, vp.y + vp.height * 0.5f };
     Rectangle src = { 0, 0, (float)tex->width, (float)tex->height };
     Rectangle dst = { vc.x - side * sx * 0.5f, vc.y - side * 0.5f, side * sx, side };
-    DrawTexturePro(*tex, src, dst, Vector2{ 0, 0 }, 0.0f, WHITE);
+    DrawTexturePro(*tex, src, dst, Vector2{ 0, 0 }, 0.0f, Fade(WHITE, alpha));
 
     // Zoomed out before the wider window's relief tiles are in, it is the
     // 1.9 km model alone for a second or two: the rung's own window, built
@@ -659,6 +711,187 @@ void RenderManager::SurveyDrawGround(const SurveyCursor& cursor, const SurveyVie
             DrawTexturePro(*own, osrc, odst, Vector2{ 0, 0 }, 0.0f, WHITE);
         }
     }
+}
+
+// ---------------------------------------------------------------------------
+// The ground stream (rendermanager.h GroundStream).
+
+namespace
+{
+
+// A rectangle of ground in one window's frame -- km east (x) and north (y)
+// of its centre, in its projection -- where it lies on screen in another
+// window's. Two such projections (plate carree, widened by the cosine of
+// the centre's latitude, as the surface and the cursor both are) map onto
+// each other by a rectangle: east-west by the ratio of the cosines, and
+// shifted by the centres' difference.
+Rectangle FrameRectOnScreen(double lat0, double lon0, double xa, double xb, double ya, double yb,
+                            const SurveyCursor& to, Vector2 vc, float pxPerKm)
+{
+    const double c0 = std::max(0.2, std::cos(lat0 * DEG2RAD));
+    const double c1 = std::max(0.2, std::cos(to.windowLatDeg * DEG2RAD));
+    const double k = c1 / c0;
+    const double dx = std::remainder(lon0 - to.windowLonDeg, 360.0) * MOON_KM_PER_DEG * c1;
+    const double dy = (lat0 - to.windowLatDeg) * MOON_KM_PER_DEG;
+    const double x0 = xa * k + dx, x1 = xb * k + dx, y0 = ya + dy, y1 = yb + dy;
+    return Rectangle{ vc.x + (float)(x0 * pxPerKm), vc.y - (float)(y1 * pxPerKm),
+                      (float)((x1 - x0) * pxPerKm), (float)((y1 - y0) * pxPerKm) };
+}
+
+}   // namespace
+
+bool RenderManager::GroundBackdropAvailable(const SurveyCursor& cursor) const
+{
+    if (!backdropSkirt.empty()) return true;
+    if (groundLevel != cursor.level || groundSpanKm <= 0.0f) return false;
+    LunarPoint was;
+    was.latDeg = groundLat;
+    was.lonDeg = groundLon;
+    return CachedTerrainWindow(was, groundSpanKm) != nullptr;
+}
+
+// First thing on a window rung, under everything: if the window moved, the
+// skirt's pieces are kept as backdrop; if the rung's picture is not built
+// and is to stream, the backdrop is drawn -- the globe, the window drawn
+// before, the old skirt -- where it lies in the window's frame now.
+void RenderManager::SurveyDrawGroundBackdrop(const SiteSelectionController& ctl,
+                                             const SurveyCursor& cursor, const SurveyViewport& vp,
+                                             int w, int h)
+{
+    groundStreaming = false;
+    if (!DiveStreams())
+    {
+        if (groundStream.Active() || !backdropSkirt.empty()) ReleaseGroundStream();
+        return;
+    }
+    // The window moved under the skirt: its pieces lie in the old frame,
+    // which the backdrop draws exactly. An empty skirt (built nothing yet)
+    // leaves the backdrop's as it was.
+    if (!skirtPieces.empty() && skirtPieceKm > 0.0f
+        && (cursor.windowLatDeg != skirtLat || cursor.windowLonDeg != skirtLon))
+    {
+        for (SkirtPiece& p : backdropSkirt)
+            if (p.target.id != 0) UnloadRenderTexture(p.target);
+        backdropSkirt = std::move(skirtPieces);
+        skirtPieces.clear();
+        backdropSkirtLat = skirtLat;
+        backdropSkirtLon = skirtLon;
+        backdropSkirtKm = skirtPieceKm;
+        skirtPieceKm = 0.0f;
+    }
+    LunarPoint centre;
+    float texSpan = 0.0f;
+    GroundWanted(cursor, ctl.ZoomK(), &centre, &texSpan);
+    const bool built = CachedTerrainWindow(centre, texSpan) != nullptr;
+    const bool fading = groundStream.readyAt >= 0.0;
+    if (built && !fading)
+    {
+        if (groundStream.Active() || !backdropSkirt.empty()) ReleaseGroundStream();
+        return;
+    }
+    if (!built && !(groundStream.canvas.n > 0 || GroundBackdropAvailable(cursor))) return;
+    groundStreaming = !built;
+
+    const float pxPerKm = vp.height / (float)cursor.windowSpanKm;
+    const Vector2 vc = { vp.x + vp.width * 0.5f, vp.y + vp.height * 0.5f };
+    if (groundStreaming && !ctl.Panning()) SurveyDrawPanBackdrop(ctl, w, h);
+    for (const SkirtPiece& p : backdropSkirt)
+    {
+        if (p.target.id == 0) continue;
+        const double S = backdropSkirtKm;
+        Rectangle dst = FrameRectOnScreen(backdropSkirtLat, backdropSkirtLon, p.i * S, (p.i + 1) * S,
+                                          p.j * S, (p.j + 1) * S, cursor, vc, pxPerKm);
+        Rectangle src = { 0, 0, (float)p.target.texture.width, (float)p.target.texture.height };
+        DrawTexturePro(p.target.texture, src, dst, Vector2{ 0, 0 }, 0.0f, WHITE);
+    }
+    if (groundLevel == cursor.level && groundSpanKm > 0.0f)
+    {
+        LunarPoint was;
+        was.latDeg = groundLat;
+        was.lonDeg = groundLon;
+        const bool wanted = std::fabs(groundLat - centre.latDeg) < 1e-9
+            && std::fabs(std::remainder(groundLon - centre.lonDeg, 360.0)) < 1e-9
+            && groundSpanKm == texSpan;
+        const Texture2D* t = wanted ? nullptr : CachedTerrainWindow(was, groundSpanKm);
+        if (t)
+        {
+            const double half = groundSpanKm * 0.5;
+            Rectangle dst = FrameRectOnScreen(groundLat, groundLon, -half, half, -half, half,
+                                              cursor, vc, pxPerKm);
+            Rectangle src = { 0, 0, (float)t->width, (float)t->height };
+            DrawTexturePro(*t, src, dst, Vector2{ 0, 0 }, 0.0f, WHITE);
+        }
+    }
+}
+
+// The rung's picture, a piece a frame: once its relief is in (a drag
+// fetched it on the way) or after GROUND_STREAM_RELIEF_WAIT_S on what
+// there is. True while it is building; false once it is in the cache (or
+// cannot be built this way, and is built whole).
+bool RenderManager::StreamGround(const LunarPoint& centre, float texSpanKm, int w)
+{
+    GroundStream& g = groundStream;
+    const bool same = g.canvas.n > 0
+        && std::fabs(g.latDeg - centre.latDeg) < 1e-9
+        && std::fabs(std::remainder(g.lonDeg - centre.lonDeg, 360.0)) < 1e-9
+        && g.spanKm == texSpanKm;
+    if (!same)
+    {
+        FreeSurfaceCanvas(g.canvas);
+        g = GroundStream{};
+        g.latDeg = centre.latDeg;
+        g.lonDeg = centre.lonDeg;
+        g.spanKm = texSpanKm;
+        g.startedAt = GetTime();
+        StartSurfaceCanvas(g.canvas, centre.latDeg, centre.lonDeg, texSpanKm,
+                           TerrainGpuWindowRes(w), SURFACE_CANVAS_PIECES, centre.latDeg);
+    }
+    SurfaceCanvas& cv = g.canvas;
+    const double reliefKm = SurfaceCanvasReliefKm(cv);
+    g.frames++;
+    // Each piece reads its own relief (a piece of a wide window reads the
+    // tiles a whole one would read a level coarser): the next few are
+    // fetched, and the next waits for its own.
+    bool settled = true;
+    for (int k = cv.next; k < std::min(cv.next + 3, cv.n * cv.n); k++)
+    {
+        double lat = 0.0, lon = 0.0;
+        const double pieceKm = SurfaceCanvasPiece(cv, k, &lat, &lon);
+        ReliefPrefetch(lat, lon, pieceKm * 1.5, cv.scaleLatDeg);
+        if (k == cv.next) settled = ReliefWindowSettled(lat, lon, pieceKm * 1.5, cv.scaleLatDeg);
+    }
+    if (pieceFrame != surveyFrame
+        && (settled || GetTime() - g.startedAt >= GROUND_STREAM_RELIEF_WAIT_S))
+    {
+        if (!StepSurfaceCanvas(cv))
+        {
+            TraceLog(LOG_WARNING, "TERRAIN: the window's stream did not build; built whole");
+            FreeSurfaceCanvas(cv);
+            g = GroundStream{};
+            return false;
+        }
+        pieceFrame = surveyFrame;
+    }
+    if (!cv.Ready()) return true;
+    AdoptTerrainWindow(centre, texSpanKm, cv.target, cv.reliefPending, cv.buildMs, reliefKm);
+    TraceLog(LOG_INFO, "TERRAIN: the window streamed in %d pieces over %d frames, %.2f s; "
+             "%.0f ms of work, longest piece %.0f ms%s", cv.n * cv.n, g.frames,
+             GetTime() - g.startedAt, cv.buildMs, cv.longestMs,
+             cv.reliefPending ? ", relief to come" : "");
+    cv.target = RenderTexture2D{};
+    FreeSurfaceCanvas(cv);
+    g.readyAt = GetTime();
+    return false;
+}
+
+void RenderManager::ReleaseGroundStream()
+{
+    FreeSurfaceCanvas(groundStream.canvas);
+    groundStream = GroundStream{};
+    for (SkirtPiece& p : backdropSkirt)
+        if (p.target.id != 0) UnloadRenderTexture(p.target);
+    backdropSkirt.clear();
+    backdropSkirtKm = 0.0f;
 }
 
 // The skirt (rendermanager.h). The window's picture is exactly the screen
@@ -682,7 +915,7 @@ void RenderManager::ReleaseSkirt()
 }
 
 void RenderManager::SurveyDrawSkirt(const SurveyCursor& cursor, const SurveyViewport& vp,
-                                    float coveredKm, int w, int h)
+                                    float coveredKm, int w, int h, bool build)
 {
     if (!SurfaceGroundInUse() || !TerrainChainOnGpu() || cursor.windowSpanKm <= 0.0)
         return;
@@ -782,7 +1015,7 @@ void RenderManager::SurveyDrawSkirt(const SurveyCursor& cursor, const SurveyView
             }
         }
     }
-    if (!want) return;
+    if (!want || !build) return;
 
     double lat = 0.0, lon = 0.0;
     centre(wantI, wantJ, &lat, &lon);
@@ -1201,13 +1434,6 @@ bool RenderManager::CurrentGlobeDetail(int w, int h, LunarGlobeDetail* out)
 namespace
 {
 
-const double DIVE_FADE_S = 0.15;        // a picture that arrives late fades in
-// The flights' pictures are built in 5 x 5 pieces: the work is the same as
-// 3 x 3 (each piece reads its relief over half as much again round it),
-// but a frame carries a third of it -- a 3 x 3 district piece took 70 ms
-// of CPU natively and up to 145 ms in a browser, a slow frame at a time
-// through the flight (2026-12-29).
-const int SURFACE_CANVAS_PIECES = 5;
 bool g_diveFailed = false;              // the surface would not build: stop asking
 
 // The landing window's east-west scale against the rung's own: windows are
@@ -1277,6 +1503,19 @@ double RenderManager::SurfaceCanvasReliefKm(const SurfaceCanvas& c)
     return c.spanKm * (1.0 + 0.5 / std::max(1, c.n));
 }
 
+double RenderManager::SurfaceCanvasPiece(const SurfaceCanvas& c, int k, double* latDeg,
+                                         double* lonDeg)
+{
+    const int i = k % c.n, j = k / c.n;                 // j = 0 the north row
+    const double pieceKm = c.spanKm / c.n;
+    const double east = (i + 0.5) * pieceKm - c.spanKm * 0.5;
+    const double north = c.spanKm * 0.5 - (j + 0.5) * pieceKm;
+    *latDeg = c.latDeg + north / MOON_KM_PER_DEG;
+    *lonDeg = c.lonDeg + east / (MOON_KM_PER_DEG
+                                 * std::max(0.05, std::cos(c.scaleLatDeg * DEG2RAD)));
+    return pieceKm;
+}
+
 // The next piece, into the canvas with north at v = 0 as the window chains
 // draw (a render texture's first row is the bottom of what was drawn into
 // it, so the north row goes at the bottom, the piece flipped).
@@ -1293,12 +1532,8 @@ bool RenderManager::StepSurfaceCanvas(SurfaceCanvas& c)
         EndTextureMode();
     }
     const int i = c.next % c.n, j = c.next / c.n;      // j = 0 the north row
-    const double pieceKm = c.spanKm / c.n;
-    const double east = (i + 0.5) * pieceKm - c.spanKm * 0.5;
-    const double north = c.spanKm * 0.5 - (j + 0.5) * pieceKm;
-    const double lat = c.latDeg + north / MOON_KM_PER_DEG;
-    const double lon = c.lonDeg + east / (MOON_KM_PER_DEG
-                                          * std::max(0.05, std::cos(c.scaleLatDeg * DEG2RAD)));
+    double lat = 0.0, lon = 0.0;
+    const double pieceKm = SurfaceCanvasPiece(c, c.next, &lat, &lon);
     const double t0 = GetTime();
     if (!ReliefWindowSettled(lat, lon, pieceKm * 1.5, c.scaleLatDeg)) c.reliefPending = true;
     TerrainGpuChain chain;
