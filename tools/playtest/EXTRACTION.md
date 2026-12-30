@@ -25,11 +25,15 @@ in the header covered their module tabs.
 | Key | Chip | Does |
 |-----|------|------|
 | — | click a module card | switch between Prospecting / Excavation / Beneficiation |
-| `S` | **SURVEY** | instant full survey — sweep, cores, and lab on every sample |
+| `S` | **SURVEY** | instant full survey — sweep, cores, lab on every sample, and a 4×4 grid of 120 m holes for the consoles |
 | `P` | **PROS +** | tier up prospecting (widens survey reach and depth) |
 | `E` | **DIG +** | tier up excavation (widens dig reach, unlocks machines) |
 | `1` `2` `3` | **x1 / x5 / x20** | time acceleration |
 | `R` | **RESET** | fresh unit on unsurveyed ground |
+
+Natively, `--seed N` pins the ground (0, the default, draws new ground each
+launch) so a scripted `drive.py` run meets the same ore every time:
+`drive.py --bin colony_extraction --args "--seed 7" ...`.
 
 ## Why time acceleration and instant survey exist
 
@@ -68,11 +72,13 @@ Five specific things to judge:
 
 ## Diagnosing "the mouse hits the wrong place" on the web
 
-A magenta crosshair marks where the *game* thinks the cursor is, with a
-readout of `screen` and `render` size along the bottom. **F9** toggles it.
-Load the page with `?debug=1` to add the shell's own view in the top-left
-badge: the raw page coordinates, the position relative to the canvas, and
-the coordinates emscripten should be handing the game.
+Load the page with `?debug=1`. A magenta crosshair then marks where the
+*game* thinks the cursor is, with a readout of `screen` and `render` size
+along the bottom, and the shell's badge in the top-left adds its own view:
+the raw page coordinates, the position relative to the canvas, and the
+coordinates emscripten should be handing the game. Natively, run with
+`--pointer`. **F9** toggles the crosshair either way. It is off otherwise,
+because a player read it as a stray target following the mouse.
 
 If the crosshair sits under the real pointer, input is fine and the problem
 is in a panel's hit-testing. If it sits away from it, compare the badge's

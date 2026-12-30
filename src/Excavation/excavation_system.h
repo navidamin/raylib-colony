@@ -174,6 +174,10 @@ public:
     float BenchProgress(int bench) const;
     // The plan read through what prospecting knows: the plan button's figures.
     PitSummary Summarise(const PitPlan& candidate, const ProspectingSystem& prospecting) const;
+    // The same plan read for another ore -- how the console finds the ore a
+    // footprint holds most of, before the player has said what ore means.
+    PitSummary Summarise(const PitPlan& candidate, const ProspectingSystem& prospecting,
+                         ResourceType target) const;
     // What the cut last said about itself -- a bench done, a machine that
     // cannot reach. Bumped serial so a reader can tell a new one from an old.
     const char* GetCutMessage() const { return cutMessage; }

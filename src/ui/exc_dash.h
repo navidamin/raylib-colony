@@ -101,6 +101,7 @@ typedef struct ExcDashFeed {
     const char    *targets[EXC_DASH_TARGETS_MAX];
     int            targetIndex;
     bool           targetLocked;  /* a cut is under way: the plan stands     */
+    bool           targetSuggested; /* nobody has picked: the richest here    */
 
     /* BETWEEN PITS: who works the unit when no pit is being cut */
     int            aiLevel;       /* 0 manual .. 3                           */
@@ -196,6 +197,7 @@ typedef struct ExcDashState {
        the one taken */
     ExcDashSummary sum;
     ExcDashPlan    sumFor;
+    int            sumTarget;     /* the ORE MEANS the figures were read for */
     bool           sumValid;
     float          sumAge;
     char           refusal[64];
@@ -218,6 +220,9 @@ void         ExcDash_Reset(ExcDashState *s);
 void         ExcDash_Feed(ExcDashState *s, const ExcDashFeed *feed);
 void         ExcDash_Draw(ExcDashState *s, Rectangle region, float dt);
 ExcDashPhase ExcDash_Phase(const ExcDashState *s);
+/* The plan the figures are for: the one being drawn, else the one taken.
+   False when there is none. */
+bool         ExcDash_LivePlan(const ExcDashState *s, ExcDashPlan *out);
 
 void ExcDash_Hover(ExcDashState *s, Rectangle region, Vector2 screenPt);
 void ExcDash_Press(ExcDashState *s, Rectangle region, Vector2 screenPt);

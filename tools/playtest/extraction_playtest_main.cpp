@@ -36,6 +36,7 @@
 
 #include <map>
 #include <memory>
+#include <cstdlib>
 #include <string>
 
 #ifdef __EMSCRIPTEN__
@@ -63,7 +64,11 @@ struct Ctx
     int speed = 1;
     const char* shotPath = nullptr;
     bool done = false;
-    bool showPointer = true;
+    // The input diagnostic below. Off for players: on the web it is turned on
+    // by the same ?debug=1 that shows the shell's badge, natively by --pointer,
+    // and F9 toggles it either way.
+    bool showPointer = false;
+    unsigned int seed = 0;        // 0: a fresh world each launch
     bool devOpen = false;       // the sandbox drop-down
 };
 
@@ -143,7 +148,21 @@ static void InstantSurvey(Unit& unit)
         }
     }
 
-    unit.PublicShowMessage("[SANDBOX] Ground surveyed - compare the spot readings now.");
+    // The old sweep, cores and lab above feed the spot readings; what the
+    // consoles know comes from holes. A 4 x 4 grid of holes to the full 120 m,
+    // drilled with the survey console's own drill, so SURVEY moves the
+    // knowledge map and an excavation plan's measured share as well.
+    const int side = 4;
+    for (int a = 0; a < side; a++)
+    {
+        for (int b = 0; b < side; b++)
+        {
+            SurveyDash_DrillNow(&ps->Dash(), (a + 0.5f) / side, (b + 0.5f) / side, 120.0f, false);
+        }
+    }
+    ps->Survey().Step(0.0f);
+
+    unit.PublicShowMessage("[SANDBOX] Ground surveyed - 16 holes drilled. Compare the readings now.");
 }
 
 // Small clickable chip; returns true when clicked or tapped this frame.
@@ -242,7 +261,8 @@ static void UpdateDrawFrame(void* arg)
     // scaled to fit the viewport while the framebuffer stays fixed, so a
     // coordinate bug anywhere in that chain shows up as this crosshair
     // sitting away from the real pointer -- which is otherwise invisible,
-    // since the game draws no cursor of its own. F9 hides it.
+    // since the game draws no cursor of its own. Off unless asked for (see
+    // showPointer); F9 toggles it.
     if (ctx.showPointer)
     {
         Vector2 mouse = ColonyGetMousePosition();
@@ -299,10 +319,17 @@ int main(int argc, char** argv)
 {
     Ctx ctx;
 
-    for (int i = 1; i < argc - 1; i++)
+    for (int i = 1; i < argc; i++)
     {
-        if (std::string(argv[i]) == "--shot") ctx.shotPath = argv[i + 1];
+        if (std::string(argv[i]) == "--shot" && i + 1 < argc) ctx.shotPath = argv[i + 1];
+        if (std::string(argv[i]) == "--pointer") ctx.showPointer = true;
+        if (std::string(argv[i]) == "--seed" && i + 1 < argc)
+            ctx.seed = static_cast<unsigned int>(std::strtoul(argv[i + 1], nullptr, 10));
     }
+#ifdef __EMSCRIPTEN__
+    ctx.showPointer = emscripten_run_script_int(
+        "/[?&]debug=1(&|$)/.test(window.location.search) ? 1 : 0") != 0;
+#endif
 
     SetTraceLogLevel(LOG_WARNING);
     DisplayScale_Init(ctx.screenWidth, ctx.screenHeight, argc, argv);
@@ -314,11 +341,14 @@ int main(int argc, char** argv)
     {
         RenderManager renderManager(ctx.screenWidth, ctx.screenHeight);
         renderManager.LoadFonts();
+        renderManager.sectViewHint = false;   // no sect here, and S surveys
 
         // The constructor only allocates the grids; Planet normally populates
         // them. Without this the map is empty and every reading is zero.
         ResourceManager resourceManager(PLANET_SIZE, SECT_CORE_RADIUS * 2.0f);
-        resourceManager.GenerateResourceMap();
+        // New ground every launch unless --seed pins it, so a scripted run
+        // (drive.py) meets the same ore every time.
+        resourceManager.GenerateResourceMap(ctx.seed);
         TimeManager timeManager;
 
         ctx.renderManager = &renderManager;

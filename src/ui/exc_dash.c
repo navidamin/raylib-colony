@@ -93,6 +93,11 @@ bool ExcLivePlan(const ExcDashState *s, ExcDashPlan *out)
     return false;
 }
 
+bool ExcDash_LivePlan(const ExcDashState *s, ExcDashPlan *out)
+{
+    return ExcLivePlan(s, out);
+}
+
 static bool ExcCanPlan(const ExcDashState *s)
 {
     return s->feed.cut == EXC_CUT_NONE || s->feed.cut == EXC_CUT_PLANNED ||
@@ -216,14 +221,21 @@ static void ExcRefreshSummary(ExcDashState *s, float dt)
         return;
     }
     s->sumAge += dt;
-    /* the ground changes under a running cut, so its figures are re-read */
+    /* The figures answer three things: the footprint, what counts as ore, and
+       what is known of the ground. A new footprint or a new ORE MEANS is read
+       at once -- the card names the target from the feed, so figures kept
+       from the old one would sit under the new name. The ground and the
+       knowledge move on their own (a cut, the automation between pits, a
+       survey), so whatever the phase they are re-read twice a second. */
     const bool stale = !s->sumValid || !ExcSamePlan(&p, &s->sumFor) ||
-                       (s->feed.cut == EXC_CUT_CUTTING && s->sumAge > 0.5f);
+                       s->feed.targetIndex != s->sumTarget ||
+                       s->sumAge > 0.5f;
     if (stale)
     {
         memset(&s->sum, 0, sizeof(s->sum));
         s->feed.summarise(s->feed.ctx, &p, &s->sum);
         s->sumFor = p;
+        s->sumTarget = s->feed.targetIndex;
         s->sumValid = true;
         s->sumAge = 0.0f;
     }
@@ -512,11 +524,24 @@ static void ExcOreButton(const ExcDashState *s)
         c2d_text(C2D_W500, 12.0f, legend, lx, y + 110.0f, X_DIM, C2D_ALIGN_LEFT, C2D_BASELINE_ALPHABETIC);
         return;
     }
-    snprintf(legend, sizeof(legend), "%d%% measured \xc2\xb7 %d%% indicated \xc2\xb7 ", pM, pI);
+    /* The line must end inside the card: the long form when it fits, then
+       without "a bet" (the amber still says it), then the short words. */
+    const float room = w - 34.0f;
+    char bet[40];
+    for (int form = 0; form < 3; form++)
+    {
+        if (form < 2)
+            snprintf(legend, sizeof(legend), "%d%% measured \xc2\xb7 %d%% indicated \xc2\xb7 ", pM, pI);
+        else
+            snprintf(legend, sizeof(legend), "%d%% meas \xc2\xb7 %d%% ind \xc2\xb7 ", pM, pI);
+        if (form == 0 && pX >= 30)
+            snprintf(bet, sizeof(bet), "%d%% inferred \xe2\x80\x94 a bet", pX);
+        else
+            snprintf(bet, sizeof(bet), form < 2 ? "%d%% inferred" : "%d%% inf", pX);
+        if (c2d_measure(C2D_W500, 12.0f, legend) + c2d_measure(C2D_W500, 12.0f, bet) <= room) break;
+    }
     c2d_text(C2D_W500, 12.0f, legend, lx, y + 110.0f, X_LABEL, C2D_ALIGN_LEFT, C2D_BASELINE_ALPHABETIC);
     const float lw = c2d_measure(C2D_W500, 12.0f, legend);
-    char bet[40];
-    snprintf(bet, sizeof(bet), pX >= 30 ? "%d%% inferred \xe2\x80\x94 a bet" : "%d%% inferred", pX);
     c2d_text(C2D_W500, 12.0f, bet, lx + lw, y + 110.0f, pX >= 30 ? X_AMBER : X_LABEL,
              C2D_ALIGN_LEFT, C2D_BASELINE_ALPHABETIC);
 }
@@ -898,6 +923,9 @@ static void ExcDrawCursor(const ExcDashState *s)
     {
         case EXC_PH_SPAN:
         {
+            /* off the cap the footprint holds where the pointer left it; a
+               tag trailing the pointer through empty space read as loose */
+            if (!s->capOn) return;
             ExcDashPlan p = ExcFootprint(s, 1);
             snprintf(cap, sizeof(cap), "OPPOSITE CORNER");
             snprintf(main, sizeof(main), "%d \xc3\x97 %d spots", p.x1 - p.x0 + 1, p.y1 - p.y0 + 1);
@@ -1211,6 +1239,20 @@ void ExcDash_Release(ExcDashState *s, Rectangle region, Vector2 screenPt)
     if (s->gesture == 1)
     {
         ExcSpotAt(s, u, v, &s->bx, &s->by);
+        /* A footprint the game will not take is refused here, at the corner
+           that made it, rather than after a floor has been pulled for it.
+           The second corner stays live, so the pointer can move off. */
+        if (s->feed.check)
+        {
+            const ExcDashPlan p = ExcFootprint(s, 1);
+            const char *why = s->feed.check(s->feed.ctx, &p);
+            if (why)
+            {
+                snprintf(msg, sizeof(msg), "%s. Move the corner and tap again.", why);
+                ExcLog(s, msg, NULL);
+                return;
+            }
+        }
         s->gesture = 2;
         s->benches = 1;
         ExcLog(s, "Footprint set. Pull down for a floor, then tap.", NULL);

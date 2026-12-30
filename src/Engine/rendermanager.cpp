@@ -3528,7 +3528,34 @@ struct ExcConsoleCtx
     // order: the choices for what the plan counts as ore
     std::vector<ResourceType> targets;
     const void* targetsGrid = nullptr;
+    // What the console reads the plan for this frame: the player's ORE MEANS,
+    // or -- while a pit is drawn and nobody has picked -- the ore the
+    // footprint holds most of. The tint, the figures and the chips all follow it.
+    ResourceType shown = ResourceType::Fe;
+    bool suggesting = false;
+    ExcDashPlan suggestFor = {};
+    ResourceType suggested = ResourceType::Fe;
+    bool suggestValid = false;
 };
+
+// The ore a footprint holds most of, among what this ground offers. A tie
+// keeps the current target, so a footprint holding nothing leaves it alone.
+static ResourceType ExcRichestTarget(const ExcConsoleCtx* ctx, const PitPlan& plan)
+{
+    ResourceType best = ctx->es->targetResource;
+    float bestOre = ctx->es->Summarise(plan, *ctx->ps, best).oreT;
+    for (ResourceType t : ctx->targets)
+    {
+        if (t == best) continue;
+        const float ore = ctx->es->Summarise(plan, *ctx->ps, t).oreT;
+        if (ore > bestOre + 0.5f)
+        {
+            bestOre = ore;
+            best = t;
+        }
+    }
+    return best;
+}
 
 // A resource is worth offering as ore if some spot holds a real share of it
 // at some depth. Sampled on every other spot -- clusters are wider than that.
@@ -3572,7 +3599,7 @@ static ExcDashPlan ExcDashPlanOf(const PitPlan& p)
 static void ExcConsoleSummarise(void* ctx, const ExcDashPlan* p, ExcDashSummary* out)
 {
     const ExcConsoleCtx* c = static_cast<const ExcConsoleCtx*>(ctx);
-    const PitSummary s = c->es->Summarise(ExcPlanOf(p), *c->ps);
+    const PitSummary s = c->es->Summarise(ExcPlanOf(p), *c->ps, c->shown);
     out->benches = s.benches;
     out->rockT = s.rockT;
     out->oreT = s.oreT;
@@ -3606,7 +3633,7 @@ static float ExcConsoleOre(void* ctx, float u, float v, float depth01)
     const int x = std::clamp(static_cast<int>(u * n), 0, n - 1);
     const int y = std::clamp(static_cast<int>(v * n), 0, n - 1);
     const int layer = LayerOfDepthM(depth01 * FULL_COLUMN_M);
-    const float g = grid.GetGroundTruthFraction(x, y, static_cast<DepthLayer>(layer), c->es->targetResource);
+    const float g = grid.GetGroundTruthFraction(x, y, static_cast<DepthLayer>(layer), c->shown);
     return PitOreStrength(g, c->grades[layer]);
 }
 
@@ -3616,13 +3643,46 @@ static void FeedExcavationConsole(ExcavationSystem* es, ProspectingSystem* ps, E
     ctx->es = es;
     ctx->ps = ps;
     const ProspectingGrid& grid = ps->GetGrid();
-    if (!ctx->medianSet || ctx->medianGrid != &grid || ctx->medianTarget != es->targetResource)
+    ExcGatherTargets(ctx, grid);
+
+    // WHAT ORE MEANS WHILE A PIT IS DRAWN. Until the player picks, the unit's
+    // target follows whatever the automation's spot is mostly made of, and a
+    // footprint read for that can hold none of it -- a first pit planned as
+    // "0 t Fe" on ground rich in carbon. So while nobody has picked, the pit
+    // being drawn is read for the ore it holds most of, and taking the plan
+    // takes that ore with it (ApplyExcavationActions).
+    ctx->shown = es->targetResource;
+    ctx->suggesting = false;
+    {
+        const ExcDashState& dash = es->Dash();
+        ExcDashPlan live;
+        if (!es->targetChosen && dash.gesture != 0 && ExcDash_LivePlan(&dash, &live))
+        {
+            const bool same = ctx->suggestValid && live.x0 == ctx->suggestFor.x0 &&
+                              live.y0 == ctx->suggestFor.y0 && live.x1 == ctx->suggestFor.x1 &&
+                              live.y1 == ctx->suggestFor.y1 && live.benches == ctx->suggestFor.benches;
+            if (!same)
+            {
+                ctx->suggested = ExcRichestTarget(ctx, ExcPlanOf(&live));
+                ctx->suggestFor = live;
+                ctx->suggestValid = true;
+            }
+            ctx->shown = ctx->suggested;
+            ctx->suggesting = true;
+        }
+        else
+        {
+            ctx->suggestValid = false;
+        }
+    }
+
+    if (!ctx->medianSet || ctx->medianGrid != &grid || ctx->medianTarget != ctx->shown)
     {
         ctx->medianSet = true;
         for (int d = 0; d < 4; d++)
-            ctx->grades[d] = PitLayerGrades(grid, static_cast<DepthLayer>(d), es->targetResource);
+            ctx->grades[d] = PitLayerGrades(grid, static_cast<DepthLayer>(d), ctx->shown);
         ctx->medianGrid = &grid;
-        ctx->medianTarget = es->targetResource;
+        ctx->medianTarget = ctx->shown;
     }
 
     ExcDashFeed feed = {};
@@ -3650,19 +3710,20 @@ static void FeedExcavationConsole(ExcavationSystem* es, ProspectingSystem* ps, E
     }
     feed.activeMachine = static_cast<int>(es->activeMachine);
     feed.autoMachine = es->autoMachine;
-    feed.target = ResourceTypeToString(es->targetResource);
+    feed.target = ResourceTypeToString(ctx->shown);
 
-    ExcGatherTargets(ctx, grid);
     feed.targetCount = static_cast<int>(ctx->targets.size());
     feed.targetIndex = -1;
     for (int i = 0; i < feed.targetCount; i++)
     {
         feed.targets[i] = ResourceTypeToString(ctx->targets[i]);
-        if (ctx->targets[i] == es->targetResource) feed.targetIndex = i;
+        if (ctx->targets[i] == ctx->shown) feed.targetIndex = i;
     }
     const ExcavationSystem::CutState cs = es->GetCutState();
     feed.targetLocked = cs == ExcavationSystem::CutState::CUTTING ||
                         cs == ExcavationSystem::CutState::PAUSED;
+    feed.targetSuggested = !es->targetChosen &&
+                           (ctx->suggesting || cs == ExcavationSystem::CutState::PLANNED);
 
     feed.aiLevel = static_cast<int>(es->aiLevel);
     feed.aiMax = static_cast<int>(es->MaxAiLevel());
@@ -3751,7 +3812,15 @@ static void ApplyExcavationActions(ExcavationSystem* es, const ExcConsoleCtx* ct
             es->autoMachine = false;
         }
     }
-    if (a.commit) es->SetPlan(ExcPlanOf(&a.plan));
+    if (a.commit)
+    {
+        // The plan was drawn against the suggested ore; taking it takes that
+        // ore too -- without counting as the player's pick, so the next pit
+        // is read the same way.
+        const ResourceType before = es->targetResource;
+        if (ctx->suggesting) es->targetResource = ctx->suggested;
+        if (!es->SetPlan(ExcPlanOf(&a.plan))) es->targetResource = before;
+    }
     if (a.clear) es->ClearPlan();
     if (a.start) es->StartCut();
     if (a.pause) es->PauseCut();
@@ -3936,11 +4005,14 @@ void RenderManager::DrawUnitTopBar(Unit* unit, TimeManager& timeManager)
     float dayX = screenWidth - 52.0f - dayDim.x;
     DrawTextEx(headerFont, dayText, {dayX, midY - dayDim.y / 2.0f}, daySize, sp, EXT_TEXT);
 
-    const char* hint = "Press S for Sect View";
-    float hintSize = FS(11.0f);
-    Vector2 hintDim = MeasureTextEx(bodyFont, hint, hintSize, sp);
-    DrawTextEx(bodyFont, hint, {dayX - hintDim.x - 24.0f, midY - hintDim.y / 2.0f},
-               hintSize, sp, Fade(EXT_DIM_TEXT, 0.7f));
+    if (sectViewHint)
+    {
+        const char* hint = "Press S for Sect View";
+        float hintSize = FS(11.0f);
+        Vector2 hintDim = MeasureTextEx(bodyFont, hint, hintSize, sp);
+        DrawTextEx(bodyFont, hint, {dayX - hintDim.x - 24.0f, midY - hintDim.y / 2.0f},
+                   hintSize, sp, Fade(EXT_DIM_TEXT, 0.7f));
+    }
 }
 
 void RenderManager::DrawUnitBottomBar(Unit* unit)
@@ -6486,7 +6558,7 @@ void RenderManager::DrawSurveyHeader(Unit* unit, TimeManager& timeManager)
     // the way out of the unit view, where there is room for it
     const char* hint = "Press S for Sect View";
     const float hw = HdMeasure(bodyFont, hint, 11.0f, 1.0f);
-    if (x + 24.0f + hw < right)
+    if (sectViewHint && x + 24.0f + hw < right)
         DrawTextEx(bodyFont, hint, {right - hw, midY - 6.0f}, 11.0f, 1.0f, Fade(HD_DIM, 0.7f));
 }
 

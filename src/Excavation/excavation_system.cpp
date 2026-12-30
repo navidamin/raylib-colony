@@ -173,17 +173,31 @@ void ExcavationSystem::SyncToGround(const ProspectingSystem& prospecting)
 
     if (aiLevel != AiLevel::OFF)
     {
-        // The automation drives spot, depth, machine and pace. The power cap
-        // stays the player's -- it is a standing constraint on the operation
-        // rather than part of running it.
+        // The automation drives spot, depth and pace, and the machine while
+        // the bay is on AUTO. A machine the player picked stays picked: the
+        // automation works the ground with it, at its own attitude to pace
+        // (BASIC's cautious share of the ceiling) applied to that machine's
+        // ceiling. Overriding the pick every tick made the bay look broken --
+        // a tap lit a machine for one frame and the card named another. The
+        // power cap stays the player's -- it is a standing constraint on the
+        // operation rather than part of running it.
         lastDecision = PreviewAuto(prospecting);
         if (lastDecision.valid)
         {
             selectedSpotX = lastDecision.spotX;
             selectedSpotY = lastDecision.spotY;
             selectedDepth = lastDecision.depth;
-            activeMachine = lastDecision.machine;
-            pace = lastDecision.pace;
+            if (autoMachine)
+            {
+                activeMachine = lastDecision.machine;
+                pace = lastDecision.pace;
+            }
+            else
+            {
+                const float ceiling = DigEngine::GetMachine(lastDecision.machine).paceCeiling;
+                const float share = ceiling > 0.0f ? lastDecision.pace / ceiling : 1.0f;
+                pace = share * GetActiveMachine().paceCeiling;
+            }
         }
         return;
     }
@@ -650,6 +664,12 @@ bool ExcavationSystem::AdvanceCut(const ProspectingSystem& prospecting)
 
 PitSummary ExcavationSystem::Summarise(const PitPlan& candidate, const ProspectingSystem& prospecting) const
 {
+    return Summarise(candidate, prospecting, targetResource);
+}
+
+PitSummary ExcavationSystem::Summarise(const PitPlan& candidate, const ProspectingSystem& prospecting,
+                                       ResourceType target) const
+{
     const DashKnowledge& know = prospecting.Survey().Knowledge();
     const int n = prospecting.GetGrid().GetGridSize();
     // The knowledge model's reading at the spot's middle and the layer's
@@ -662,5 +682,5 @@ PitSummary ExcavationSystem::Summarise(const PitPlan& candidate, const Prospecti
         const float m = 0.5f * (LayerTopM(d) + LayerBottomM(d));
         return DashKnow_Confidence(DashKnow_KnowAt(&know, i, j, m));
     };
-    return SummarisePit(candidate, prospecting.GetGrid(), worked, estimator, targetResource, conf);
+    return SummarisePit(candidate, prospecting.GetGrid(), worked, estimator, target, conf);
 }

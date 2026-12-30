@@ -37,11 +37,14 @@ A right-click (or the console's cancel) steps back one stage of the drawing.
 | **Ore is the richer half of its layer**: estimated grade ≥ the midpoint of the layer's 5th and 95th percentiles; a layer with less than 15% spread is uniform and all ore | `PitLayerGrades`, `EXC_PIT_ORE_SPLIT` | A cutoff at 1.15 × the median was tried first. H2 at cell (5,5) covers 70% of the lattice at a flat 0.51, so the median *was* the cluster and nothing was ore: "all waste". Percentiles find the cluster wherever it sits. Dump with `colony_inspect X Y 3 pit` |
 | The plan reads the **estimate**, never the truth; dug faces show the truth | `SummarisePit`, `ExcConsoleOre` | The plan is the bet, and the walls are what the bet found |
 | Knowledge class per spot comes from the survey console's knowledge model, at the bench's mid-depth | `ExcavationSystem::Summarise` | The two consoles must agree about what is known |
-| A plan is refused if a cut is running, it's too small for its depth, deeper than the tier, outside reach, or over a pit already dug | `CheckPlan` | Said in orange on PLAN while drawing, and in the log |
+| A plan is refused if a cut is running, it's too small for its depth, deeper than the tier, outside reach, or over a pit already dug | `CheckPlan` | Said in orange on PLAN while drawing, and in the log. A footprint that can't be taken is refused **at its second corner**, which stays live; it used to be refused only after a floor had been pulled for it |
 | While a pit is planned, cut or paused, **the automation keeps its hands off**: spot, depth, pace and target stay the player's. AUTO still picks the machine, per bench | `ExcavationSystem::Dig`, `AdvanceCut` | The target flipping to "whatever this spot is mostly made of" mid-cut changed what the plan meant |
 | A chosen machine that can't reach a bench pauses the cut and says why. AUTO swaps to one that can | `AdvanceCut` | The player's pick is the player's call |
 | **Between pits**, the automation level decides: MANUAL waits for a pit; BASIC/TRAINED/EXPERT dig where they judge best, at their output cost | `ExcavationSystem::Dig` | MANUAL used to dig whatever spot was last clicked. The console has no spot picker, so that spot was invisible. BASIC stays the default, so an unopened unit still works |
+| Between pits the automation sets the pace, and PACE says SET BY BASIC (or TRAINED, EXPERT) and takes no touch. **A machine picked in the bay stays picked**: the automation works the ground with it, at its own share of that machine's ceiling | `SyncToGround`, `XcPaceHeldBy` | The automation used to set the machine every tick, so a pick lit for one frame and the card named another machine. A pace dial that snapped back read as broken |
 | ORE MEANS — the target — is the player's once picked | `ExcavationSystem::ChooseTarget` | Locked while a cut runs. The plan was read against it |
+| **Until it is picked, a pit being drawn is read for the ore it holds most of** ("richest here"), and taking the plan takes that ore | `ExcRichestTarget`, `ApplyExcavationActions` | The unpicked target follows the automation's spot. A first pit read for it came out "0 t Fe" on ground rich in carbon |
+| The plan's figures are re-read at once when ORE MEANS changes, and twice a second otherwise | `ExcRefreshSummary` | They were cached by footprint alone, so a chip tap renamed the old figures, and a survey or the automation's digging never reached them |
 
 ## The view
 
@@ -144,6 +147,13 @@ spot-layer doubles both.
 - **A pit cannot be deepened.** A plan may not overlap a pit already dug, so
   ground under a one-bench pit is lost to planning. Plan deep, or the console
   should allow a pit to be extended downward.
+- **STOP keeps the whole footprint as dug.** A cut stopped at 15% records
+  its full footprint at the benches it reached, drawn as a finished hole, and
+  the 85% still in the ground can't be planned again. Same rule as the one
+  above; the two want one answer.
+- **Beneficiation, Operations and Directives** still draw the older unit
+  chrome, which has no module tabs. The way back to a console is the module
+  list on the left. The header changes under the player.
 - AUTO's machine pick weighs precision by survey confidence at the spot. In a
   pit, where the ore is already decided, it may deserve a different rule.
 - Parked by the player, not yet answered:

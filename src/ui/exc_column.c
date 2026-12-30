@@ -143,17 +143,40 @@ static void XcSegments(float x, float y, float f, Color on)
     }
 }
 
-static void XcSlider(float y, const char *label, const char *value, float f, bool hot)
+/* `heldBy` names who sets the dial when it is not the player's to move (the
+   automation between pits): the track reads at rest and takes no touch. */
+static void XcSlider(float y, const char *label, const char *value, float f, bool hot,
+                     const char *heldBy)
 {
     const float x = COL_IN_X, w = COL_IN_W;
     c2d_text_tracked(C2D_W600, 13.0f, label, x, y, X_LABEL, C2D_ALIGN_LEFT, C2D_BASELINE_ALPHABETIC, 1.6f);
-    c2d_text(C2D_W600, 14.0f, value, x + w, y, X_BRIGHT, C2D_ALIGN_RIGHT, C2D_BASELINE_ALPHABETIC);
+    if (heldBy)
+    {
+        const float lw = c2d_measure(C2D_W600, 13.0f, label) + 1.6f * (float)strlen(label);
+        c2d_text_tracked(C2D_W600, 11.0f, heldBy, x + lw + 10.0f, y, X_DIM, C2D_ALIGN_LEFT,
+                         C2D_BASELINE_ALPHABETIC, 1.2f);
+    }
+    c2d_text(C2D_W600, 14.0f, value, x + w, y, heldBy ? X_LABEL : X_BRIGHT, C2D_ALIGN_RIGHT,
+             C2D_BASELINE_ALPHABETIC);
     const float ty = y + XC_TRACK_DY;
+    const Color ink = heldBy ? X_DIM : X_CYAN;
     DashRRectFillC(x, ty - 3.0f, w, 6.0f, 3.0f, X_TRACK);
     const float kx = x + w * XcClamp01(f);
-    if (kx > x + 1.0f) DashRRectFillC(x, ty - 3.0f, kx - x, 6.0f, 3.0f, X_CYAN);
-    c2d_disc((Vector2){kx, ty}, hot ? 10.0f : 9.0f, X_CYAN);
-    c2d_disc((Vector2){kx, ty}, hot ? 7.0f : 6.5f, X_BRIGHT);
+    if (kx > x + 1.0f) DashRRectFillC(x, ty - 3.0f, kx - x, 6.0f, 3.0f, ink);
+    c2d_disc((Vector2){kx, ty}, hot ? 10.0f : 9.0f, ink);
+    c2d_disc((Vector2){kx, ty}, hot ? 7.0f : 6.5f, heldBy ? X_LABEL : X_BRIGHT);
+}
+
+/* Between pits the automation sets the pace every tick, so a dial the
+   player could drag there would only snap back. */
+static const char *XcPaceHeldBy(const ExcDashState *s)
+{
+    const bool between = s->feed.cut == EXC_CUT_NONE || s->feed.cut == EXC_CUT_DONE;
+    if (!between || s->feed.aiLevel <= 0) return NULL;
+    static char held[32];
+    snprintf(held, sizeof(held), "SET BY %s",
+             s->feed.aiName[s->feed.aiLevel] ? s->feed.aiName[s->feed.aiLevel] : "AUTO");
+    return held;
 }
 
 static float XcPaceF(const ExcDashState *s)
@@ -352,10 +375,10 @@ static void XcDig(const ExcDashState *s)
     {
         char v[24];
         snprintf(v, sizeof(v), "%.2f", s->feed.pace);
-        XcSlider(XC_PACE_Y, "PACE", v, XcPaceF(s), s->slider == 1);
+        XcSlider(XC_PACE_Y, "PACE", v, XcPaceF(s), s->slider == 1, XcPaceHeldBy(s));
         if (s->feed.powerCap > 0.0f) snprintf(v, sizeof(v), "%d kW", (int)(s->feed.powerCap + 0.5f));
         else snprintf(v, sizeof(v), "NONE");
-        XcSlider(XC_POWER_Y, "POWER CAP", v, XcPowerF(s), s->slider == 2);
+        XcSlider(XC_POWER_Y, "POWER CAP", v, XcPowerF(s), s->slider == 2, NULL);
     }
 
     /* WHAT IS COMING UP */
@@ -564,6 +587,9 @@ static void XcTargets(const ExcDashState *s)
     if (s->feed.targetLocked)
         c2d_text(C2D_W500, 12.0f, "set while no cut runs", COL_IN_X + COL_IN_W, XC_TGT_Y, X_DIM,
                  C2D_ALIGN_RIGHT, C2D_BASELINE_ALPHABETIC);
+    else if (s->feed.targetSuggested)
+        c2d_text(C2D_W500, 12.0f, "richest here", COL_IN_X + COL_IN_W, XC_TGT_Y,
+                 X_DIM, C2D_ALIGN_RIGHT, C2D_BASELINE_ALPHABETIC);
     XcChoices(s, XC_TGT_CHIP_Y, n, s->feed.targets, s->feed.targetIndex,
               s->feed.targetLocked ? -1 : n - 1);
 }
@@ -603,7 +629,7 @@ bool ExcColumn_Press(ExcDashState *s, Vector2 p)
     }
     if (s->colTab == EXC_TAB_DIG)
     {
-        if (XcOverSlider(p, XC_PACE_Y)) { s->slider = 1; ExcColumn_Slide(s, p); return true; }
+        if (XcOverSlider(p, XC_PACE_Y) && !XcPaceHeldBy(s)) { s->slider = 1; ExcColumn_Slide(s, p); return true; }
         if (XcOverSlider(p, XC_POWER_Y)) { s->slider = 2; ExcColumn_Slide(s, p); return true; }
         const int ai = XcChoiceAt(p, XC_AI_CHIP_Y, 4);
         if (ai >= 0 && ai <= s->feed.aiMax && ai != s->feed.aiLevel)
@@ -656,7 +682,8 @@ bool ExcColumn_Hot(const ExcDashState *s, Vector2 p)
     if (XcOverStop(s, p)) return true;
     if (s->colTab == EXC_TAB_DIG)
     {
-        if (XcOverSlider(p, XC_PACE_Y) || XcOverSlider(p, XC_POWER_Y)) return true;
+        if (XcOverSlider(p, XC_PACE_Y) && !XcPaceHeldBy(s)) return true;
+        if (XcOverSlider(p, XC_POWER_Y)) return true;
         const int ai = XcChoiceAt(p, XC_AI_CHIP_Y, 4);
         return ai >= 0 && ai <= s->feed.aiMax;
     }

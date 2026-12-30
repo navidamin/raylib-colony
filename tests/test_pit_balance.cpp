@@ -151,6 +151,44 @@ TEST_CASE("a pit starts at the player's pace, not the automation's", "[pitbalanc
     REQUIRE(es.pace == 0.3f);
 }
 
+TEST_CASE("a machine picked between pits stays picked, and digs", "[pitbalance]")
+{
+    // The automation chose the machine every tick, so a pick in the bay lit
+    // for a frame and was gone. With AUTO off it now works the ground with
+    // the player's machine -- and moves as much as it would have on AUTO
+    // when the pick is the machine AUTO would have chosen anyway.
+    ProspectingSystem psAuto(0, 10, 10, BalanceRM());
+    ProspectingSystem psPick(0, 10, 10, BalanceRM());
+    ExcavationSystem onAuto(0);
+    ExcavationSystem picked(0);
+    onAuto.aiLevel = AiLevel::BASIC;
+    picked.aiLevel = AiLevel::BASIC;
+    picked.activeMachine = MachineId::SCOOP;
+    picked.autoMachine = false;
+
+    float movedAuto = 0.0f, movedPick = 0.0f;
+    for (int i = 0; i < 200; i++)
+    {
+        movedAuto += onAuto.Dig(psAuto, 1, 0.5f, 1.0f).totalMass;
+        movedPick += picked.Dig(psPick, 1, 0.5f, 1.0f).totalMass;
+    }
+    REQUIRE(picked.activeMachine == MachineId::SCOOP);
+    REQUIRE_FALSE(picked.autoMachine);
+    REQUIRE(movedPick > 0.0f);
+    REQUIRE_THAT(movedPick, Catch::Matchers::WithinRel(movedAuto, 0.01f));
+
+    // At tier 3 a pick holds against an automation that would choose another.
+    ProspectingSystem ps3(3, 10, 10, BalanceRM());
+    ExcavationSystem t3(3);
+    t3.aiLevel = AiLevel::BASIC;
+    t3.activeMachine = MachineId::BUCKET_DRUM;
+    t3.autoMachine = false;
+    float moved3 = 0.0f;
+    for (int i = 0; i < 40; i++) moved3 += t3.Dig(ps3, 8, 0.5f, 1.0f).totalMass;
+    REQUIRE(t3.activeMachine == MachineId::BUCKET_DRUM);
+    REQUIRE(moved3 > 0.0f);
+}
+
 TEST_CASE("wear is time in the shop", "[pitbalance]")
 {
     // A fast machine eats itself faster, so it spends more of the day being

@@ -22,6 +22,10 @@ public:
 
     void LoadFonts();
 
+    // The unit header's "Press S for Sect View". Off where there is no sect
+    // to go back to -- the extraction sandbox, where S is its instant survey.
+    bool sectViewHint = true;
+
     void BeginDraw();
     void EndDraw();
 
